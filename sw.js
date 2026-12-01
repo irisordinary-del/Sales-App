@@ -80,6 +80,14 @@ const TILE_ORIGINS = [
     'c.tile.openstreetmap.org',
 ];
 
+// ── โปรโตคอลอัปเดต ─────────────────────────────────────────────────────────
+// ✅ (2026-12-01) ตัวใหม่ "รอ" ให้ผู้ใช้กดรีโหลดจากแถบแจ้งเตือน (pwa-register.js) แทนการเข้าแทนที่ทันที
+// — เดิม skipWaiting ตอน install เสมอ หน้าเลยรีโหลดเองกลางงาน และเช็คอัปเดตแค่ตอนโหลดหน้า
+// ช่วงเปลี่ยนผ่าน: หน้าเก่า (pwa-register.js รุ่นก่อน) ไม่รู้จักการรอแบบนี้ ถ้า SW ที่ทำงานอยู่ยังไม่ใช่รุ่นนี้
+// (ไม่มี cache ป้าย UPDATE_PROTO) ให้ skipWaiting แบบเดิมไปก่อน — ไม่งั้นเครื่องที่เปิดค้างจะติดรุ่นเก่า
+// ชื่อป้ายต้องไม่ขึ้นต้นด้วย 'rp-' (activate ลบ cache 'rp-*' ที่ไม่ใช่รุ่นปัจจุบัน)
+const UPDATE_PROTO = 'swproto-2';
+
 // ============================================================
 // INSTALL — pre-cache static assets
 // ============================================================
@@ -97,7 +105,12 @@ self.addEventListener('install', (event) => {
                     )
                 );
             })
-            .then(() => self.skipWaiting())
+            .then(() => caches.has(UPDATE_PROTO))
+            .then(newProto => {
+                // ไม่มี SW ทำงานอยู่ (ติดตั้งครั้งแรก) หรือ SW เดิมเป็นรุ่นเก่า → เข้าแทนที่ทันทีแบบเดิม
+                if (!self.registration.active || !newProto) return self.skipWaiting();
+                // ไม่งั้นรอ — pwa-register.js จะขึ้นแถบ "มีอัปเดตใหม่" แล้วส่ง SKIP_WAITING เมื่อผู้ใช้กด
+            })
     );
 });
 
@@ -113,6 +126,7 @@ self.addEventListener('activate', (event) => {
                     .filter(k => k.startsWith('rp-') && k !== STATIC_CACHE && k !== TILE_CACHE && k !== CDN_CACHE)
                     .map(k => { console.log('[SW] Deleting old cache:', k); return caches.delete(k); })
             ))
+            .then(() => caches.open(UPDATE_PROTO))   // ป้าย: SW ที่ทำงานอยู่เข้าใจโปรโตคอลรอกดอัปเดตแล้ว
             .then(() => self.clients.claim())
     );
 });
