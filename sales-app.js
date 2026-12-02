@@ -373,12 +373,13 @@ const App = {
                     : allRows;
 
                 // หา custCode ที่ซื้อสินค้าใน campaign นี้จริงๆ ตลอดช่วง
+                // ช่วงวันที่ + ขวดขั้นต่ำ (CampaignRule ใน bottle-dist.js) — ถึงเกณฑ์กลุ่มใดกลุ่มหนึ่งก็นับ
                 const boughtStores = new Set(
-                    myRows
-                        .filter(r => kws.some(k =>
+                    (typeof CampaignRule !== 'undefined'
+                        ? CampaignRule.filterAny(c, myRows)
+                        : myRows.filter(r => kws.some(k =>
                             (r.prodCode || '').toLowerCase().includes(k) ||
-                            (r.prodName || '').toLowerCase().includes(k)
-                        ))
+                            (r.prodName || '').toLowerCase().includes(k))))
                         .map(r => String(r.custCode || '').trim())
                 );
 
@@ -903,10 +904,12 @@ const RpnCompat = {
     // rpnCal ใช้ได้ก็ต่อเมื่อคำนวณจากปฏิทินเดียวกับที่สายนี้ตั้งอยู่ตอนนี้ (ตั้งปฏิทินใหม่แล้ว RPN ยังไม่ได้คำนวณ
     // วันที่ใหม่ = ใช้ตัวคำนวณปฏิทินของแอปนี้แทน) · rpnCal รุ่นเก่าที่ไม่มี cfg ใช้ไม่ได้ (บอกไม่ได้ว่าตรงไหม)
     _CFG_KEYS: ['mode', 'cycleDays', 'anchorType', 'startDay', 'startDayNum', 'anchorWeekday', 'anchorDate',
-        'anchorDayNum', 'holidays', 'weeklyHolidays', 'holidayMode', 'mapping', 'weekdayMap'],
+        'anchorDayNum', 'holidays', 'weeklyHolidays', 'holidayMode', 'mapping', 'weekdayMap', 'workDays'],   // workDays: RPN V1.0.4 — ต้องตรงกับ rpn-online.js
     cfgSig: (c) => {
         c = c || {};
-        return RpnCompat.hash(JSON.stringify(RpnCompat._CFG_KEYS.map(k => {
+        // workDays (ตัวท้ายสุด) นับเฉพาะเมื่อมีค่า — ปฏิทินที่ไม่มีวันทำงานพิเศษได้ลายนิ้วมือเท่าเดิม (rpnCal เดิมยังใช้ได้)
+        const keys = (c.workDays || []).length ? RpnCompat._CFG_KEYS : RpnCompat._CFG_KEYS.filter(k => k !== 'workDays');
+        return RpnCompat.hash(JSON.stringify(keys.map(k => {
             let v = c[k];
             if (k === 'holidayMode' && !v) v = 'shift';
             if (Array.isArray(v)) v = v.map(Number).sort((a, b) => a - b);
@@ -2410,7 +2413,10 @@ const CalendarCtrl = {
     // default) เท่านั้น ถ้าเป็น 'skip' (ตรึงตลาด) วันหยุดเฉพาะกิจจะยังนับเข้ารอบตามปกติ (ดู
     // _isCyclePinnedHoliday ด้านล่าง — ใช้คู่กันเพื่อให้ตลาดวันอื่นไม่ขยับ มีแค่วันนั้นวันเดียวที่ไม่วิ่ง)
     _isCycleHoliday: (cfg, year, month, d) => {
-        if ((cfg.weeklyHolidays || []).includes(new Date(year, month, d).getDay())) return true;
+        // ✅ RPN V1.0.4 (2026-11-16): "วันทำงานพิเศษ" (workDays = เลขวันที่ของเดือนนี้) ยกเว้นวันหยุดประจำสัปดาห์
+        // เช่น หยุดอาทิตย์ แต่อาทิตย์ 27 ทำงาน — ตรงกับ wkOff ใน rpn/runs.js
+        if ((cfg.weeklyHolidays || []).includes(new Date(year, month, d).getDay())
+            && !(cfg.anchorType !== 'weekday-rolling' && (cfg.workDays || []).map(Number).includes(d))) return true;
         if ((cfg.holidays || []).includes(d)) return (cfg.holidayMode || 'shift') !== 'skip';
         return false;
     },
@@ -3539,7 +3545,7 @@ const ActivityCtrl = {
                 ${iconHtml}
                 <div class="flex-1 min-w-0">
                     <div class="font-bold text-sm text-gray-800 truncate">${c.name}</div>
-                    <div style="font-size:11px;color:#9ca3af;margin-top:1px;">📅 ${startLbl} → ${endLbl}</div>
+                    <div style="font-size:11px;color:#9ca3af;margin-top:1px;">📅 ${typeof CampaignRule !== 'undefined' ? CampaignRule.periodLabel(c) : startLbl + ' → ' + endLbl}</div>
                     <div style="font-size:11px;color:#4f46e5;font-weight:700;margin-top:2px;">📋 ${count} ร้าน ${scopeLabel}</div>
                 </div>
                 <span style="color:#d1d5db;font-size:18px;">›</span>
@@ -3560,7 +3566,7 @@ const ActivityCtrl = {
         const stores   = c._myParticipants || []; // ✅ เฉพาะร้านที่มองเห็นได้ตาม role
         document.getElementById('activity-detail-header').innerHTML = `
             <div style="font-size:15px;font-weight:900;color:#111827;">${c.name}</div>
-            <div style="font-size:11px;color:#9ca3af;margin-top:2px;">📅 ${startLbl} → ${endLbl} &nbsp;|&nbsp; 📋 ${stores.length} ร้าน ${ActivityCtrl._scopeLabel()}</div>`;
+            <div style="font-size:11px;color:#9ca3af;margin-top:2px;">📅 ${typeof CampaignRule !== 'undefined' ? CampaignRule.periodLabel(c) : startLbl + ' → ' + endLbl} &nbsp;|&nbsp; 📋 ${stores.length} ร้าน ${ActivityCtrl._scopeLabel()}</div>`;
 
         const meta = c.participantMeta || {};
         const list = stores
@@ -3613,13 +3619,14 @@ const ActivityCtrl = {
         const allRows = monthResults.flat();
 
         const participantSet = new Set(c._myParticipants || []);
+        const mine = allRows.filter(r => participantSet.has(String(r.custCode || '').trim()));
+        // ช่วงวันที่ + ขวดขั้นต่ำ (CampaignRule ใน bottle-dist.js) — ถึงเกณฑ์กลุ่มใดกลุ่มหนึ่งก็นับ
         return new Set(
-            allRows
-                .filter(r => participantSet.has(String(r.custCode || '').trim()))
-                .filter(r => kws.some(k =>
+            (typeof CampaignRule !== 'undefined'
+                ? CampaignRule.filterAny(c, mine)
+                : mine.filter(r => kws.some(k =>
                     (r.prodCode || '').toLowerCase().includes(k) ||
-                    (r.prodName || '').toLowerCase().includes(k)
-                ))
+                    (r.prodName || '').toLowerCase().includes(k))))
                 .map(r => String(r.custCode || '').trim())
         );
     },

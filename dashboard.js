@@ -140,6 +140,7 @@ const Dashboard = {
         // โหลด whitelist + campaign async
         Dashboard._loadSkuWhitelist();
         setTimeout(() => Dashboard._renderCampaignSection(), 1500);
+        if (typeof BottleDist !== 'undefined') setTimeout(() => BottleDist.mountAdmin(), 1500);
         Dashboard._loadMonthList();
     },
 
@@ -230,6 +231,9 @@ const Dashboard = {
 
             <!-- Active Campaign Coverage (โหลดจาก SkuDist) -->
             <div id="db-campaign-section" class="hidden"></div>
+
+            <!-- ร้านกระจายแบบนับขวด (bottle-dist.js) — เช่น ซุปไก่ 39 มล. P.3x4 + P.12 -->
+            <div id="db-bottledist-section" class="space-y-3"></div>
 
             <!-- Middle row: By-Route table + ShopType -->
             <div class="grid grid-cols-1 lg:grid-cols-10 gap-4">
@@ -513,7 +517,15 @@ const Dashboard = {
         try {
             const buf = await file.arrayBuffer();
             const wb  = XLSX.read(buf, { type: 'array', cellDates: true });
-            const ws  = wb.Sheets[wb.SheetNames[0]];
+            // ✅ FIX (2026-11-21): เลือกชีตที่เป็นข้อมูลดิบจริง (หัวตารางมี Customer Code + Invoice Status)
+            // ไม่ใช่ชีตแรกเสมอ — ไฟล์ที่ทำ Pivot/สรุปไว้ข้างหน้า (เช่น "(52)" มี Sheet1 = Pivot) เดิมจะอ่าน Pivot แทน
+            const isDataSheet = (name) => {
+                const hdr = (XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, range: 0, defval: '' })[0] || [])
+                    .map(h => String(h).trim());
+                return hdr.includes('Customer Code') && hdr.includes('Invoice  Status');
+            };
+            const sheetName = wb.SheetNames.find(isDataSheet) || wb.SheetNames[0];
+            const ws  = wb.Sheets[sheetName];
             const raw = XLSX.utils.sheet_to_json(ws, { defval: '' });
 
             Dashboard._showUploadBar('กำลังแปลงข้อมูล...', 20);
@@ -605,6 +617,7 @@ const Dashboard = {
             if (sel) sel.value = ym;
             await Dashboard._onMonthChange(ym);
             Dashboard._hideUploadBar();
+            if (typeof BottleDist !== 'undefined') { BottleDist.invalidate(ym); BottleDist.mountAdmin(); }
 
         } catch (e) {
             Dashboard._hideUploadBar();
@@ -632,9 +645,13 @@ const Dashboard = {
     _detectYMFromRows: (rows) => {
         const counts = {};
         rows.forEach(r => {
-            const m = String(r.kpiDate || '').match(/^(\d{4})-(\d{2})/);
-            if (!m) return;
-            const ym = `${m[1]}_${m[2]}`;
+            // ✅ FIX (2026-11-21): ไฟล์บริษัทเก็บ KPI Date เป็นข้อความ "DD/MM/YYYY" — เดิมรับแค่ "YYYY-MM-..."
+            // เลยตรวจเดือนจากข้อมูลไม่เคยได้ ต้องพิมพ์ YYYY_MM เองทุกครั้ง
+            const s = String(r.kpiDate || '');
+            let ym = null, m = s.match(/^(\d{4})-(\d{2})/);
+            if (m) ym = `${m[1]}_${m[2]}`;
+            else if ((m = s.match(/^\d{1,2}\/(\d{1,2})\/(\d{4})/))) ym = `${m[2]}_${m[1].padStart(2, '0')}`;
+            if (!ym) return;
             counts[ym] = (counts[ym] || 0) + 1;
         });
         const entries = Object.entries(counts);
@@ -1521,7 +1538,8 @@ const Dashboard = {
                     const groups        = campaign.groups || [];
 
                     const groupSummaries = groups.map(g => {
-                        const kws = (g.keywords || []).map(k => k.toLowerCase());
+                        // ช่วงวันที่ + ขวดขั้นต่ำ (CampaignRule ใน bottle-dist.js)
+                        const gRows = CampaignRule.filter(campaign, g, allRows);
                         let totalStoreAll = 0, totalBought = 0, totalTarget = 0;
 
                         routes.forEach(route => {
@@ -1537,12 +1555,9 @@ const Dashboard = {
                                 : defaultTarget;
                             totalTarget += Math.round(tgtPct/100 * allStores.length);
 
-                            const matched = allRows.filter(r =>
+                            const matched = gRows.filter(r =>
                                 r._route === route &&
-                                storeSet.has(String(r.custCode||'')) &&
-                                kws.some(k =>
-                                    (r.prodCode||'').toLowerCase().includes(k) ||
-                                    (r.prodName||'').toLowerCase().includes(k))
+                                storeSet.has(String(r.custCode||''))
                             );
                             totalBought += new Set(matched.map(r => String(r.custCode))).size;
                         });
@@ -1565,7 +1580,7 @@ const Dashboard = {
                             <div class="flex items-center gap-2">
                                 <span class="text-base">🎯</span>
                                 <span class="text-sm font-black text-gray-800">${campaign.name}</span>
-                                <span class="text-xs text-gray-400 font-medium">${startLbl} → ${endLbl} · ยอดรวมทั้งช่วง</span>
+                                <span class="text-xs text-gray-400 font-medium">${CampaignRule.periodLabel(campaign)} · ยอดรวมทั้งช่วง</span>
                             </div>
                             <button onclick="Dashboard._openCampaignDetail('${campaign.id}')" class="text-xs text-pink-600 font-bold hover:underline">ดูรายละเอียด →</button>
                         </div>
@@ -1668,7 +1683,7 @@ const Dashboard = {
             const defaultTarget = campaign.defaultTarget ?? 80;
 
             // สร้างตาราง: rows = สาย, cols = วันที่ unique
-            const allDates = [...new Set(allRows.map(r => r.kpiDate).filter(Boolean))].sort();
+            const allDates = [...new Set(allRows.filter(r => CampaignRule.inDates(campaign, r)).map(r => r.kpiDate).filter(Boolean))].sort();
 
             const startLbl = DateUtil ? DateUtil.ymToThaiShort(campaign.startYM) : campaign.startYM;
             const endLbl   = DateUtil ? DateUtil.ymToThaiShort(campaign.endYM)   : campaign.endYM;
@@ -1678,13 +1693,13 @@ const Dashboard = {
             headerEl.innerHTML = `
                 <div style="display:flex;align-items:center;gap:10px;">
                     <span style="font-size:15px;font-weight:900;color:#111827;">🎯 ${campaign.name}</span>
-                    <span style="font-size:11px;color:#9ca3af;font-weight:500;">${startLbl} → ${endLbl}</span>
+                    <span style="font-size:11px;color:#9ca3af;font-weight:500;">${CampaignRule.periodLabel(campaign)}</span>
                 </div>
                 <button onclick="document.getElementById('_camp-detail-overlay').remove()" style="width:30px;height:30px;border-radius:50%;border:1px solid #e5e7eb;background:#fff;font-size:16px;cursor:pointer;color:#6b7280;">✕</button>`;
 
             // ── pre-compute groupData (ใช้ร่วมกันทั้ง group tabs และ Daily tab) ──
             const groupData = groups.map(g => {
-                const kws = (g.keywords || []).map(k => k.toLowerCase());
+                const gRows = CampaignRule.filter(campaign, g, allRows); // ช่วงวันที่ + ขวดขั้นต่ำ
                 const byRoute = {};
                 routes.forEach(route => {
                     const stores   = (State.db.routes?.[route] || []).map(s => String(s.id));
@@ -1694,9 +1709,8 @@ const Dashboard = {
                         ? (targetUnit === 'count' ? (stores.length > 0 ? rawTgt/stores.length*100 : 0) : rawTgt)
                         : defaultTarget;
                     const tgtCount = Math.round(tgtPct / 100 * stores.length);
-                    const matched  = allRows.filter(r =>
-                        r._route === route && storeSet.has(String(r.custCode||'')) &&
-                        kws.some(k => (r.prodCode||'').toLowerCase().includes(k) || (r.prodName||'').toLowerCase().includes(k))
+                    const matched  = gRows.filter(r =>
+                        r._route === route && storeSet.has(String(r.custCode||''))
                     );
                     const byDate = {};
                     allDates.forEach(d => { byDate[d] = new Set(); });

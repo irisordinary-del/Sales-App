@@ -18,6 +18,18 @@
         console.log(msg);
     };
 
+    // ── 0) เลขเวอร์ชันของไฟล์ฝั่งเรา (2026-11-16, RPN V1.0.4) ────────────────────
+    // app-checks.js ของ RPN (V1.0.3+) ตรวจทุก <script src> ว่ามี __RPV ตรงกับเวอร์ชันโปรแกรม ไม่ตรง = ขึ้นแดง
+    // "ไฟล์โปรแกรมไม่ครบ อย่าเพิ่งแก้แผน" · ไฟล์ของเรา (auth/plan-lock/rpn-online*) ไม่ใช่ไฟล์ของ RPN จึงประทับเลขเดียวกันให้
+    // (checkFiles ทำงานหลังโหลด 2.5 วิ — ไฟล์นี้โหลดท้ายสุดแบบ synchronous จึงทันเสมอ)
+    try {
+        const V = (window.AppChecks && AppChecks.VER) || '';
+        if (V) {
+            const st = window.__RPV = window.__RPV || {};
+            ['auth.js', 'plan-lock.js', 'rpn-online-pre.js', 'rpn-online.js'].forEach(f => { if (!st[f]) st[f] = V; });
+        }
+    } catch (e) {}
+
     // ── 1) LocalExtras (เท่าที่โมดูลอื่นเรียกใช้) ─────────────────────────────
     const distCode = (route) => {
         const rd = (typeof State !== 'undefined' && State.db && State.db.routeDist) || {};
@@ -95,10 +107,13 @@
     // ปัจจุบันของสายก่อนใช้ rpnCal · เคยค้าง: ตั้งปฏิทิน 402C02 พ.ย. ตอน RPN เปิดเดือนอื่นอยู่ (reconcile คำนวณ
     // ใหม่แค่เดือนที่เปิด) แอปเซลจึงยังใช้วันที่ชุดเก่าเพราะร้านไม่เปลี่ยน sig เลยตรง — ต้องตรงกับ RpnCompat.cfgSig
     const CFG_KEYS = ['mode', 'cycleDays', 'anchorType', 'startDay', 'startDayNum', 'anchorWeekday', 'anchorDate',
-        'anchorDayNum', 'holidays', 'weeklyHolidays', 'holidayMode', 'mapping', 'weekdayMap'];
+        'anchorDayNum', 'holidays', 'weeklyHolidays', 'holidayMode', 'mapping', 'weekdayMap',
+        'workDays'];   // ✅ (2026-11-16) RPN V1.0.4 "วันทำงานพิเศษ" — แก้แค่ช่องนี้วันที่ก็เปลี่ยน · ต้องตรงกับ RpnCompat._CFG_KEYS (sales-app.js)
     const cfgSig = (c) => {
         c = c || {};
-        return hash(JSON.stringify(CFG_KEYS.map(k => {
+        // workDays (ตัวท้ายสุด) นับเฉพาะเมื่อมีค่า — ปฏิทินที่ไม่มีวันทำงานพิเศษได้ลายนิ้วมือเท่าเดิม (rpnCal เดิมยังใช้ได้)
+        const keys = (c.workDays || []).length ? CFG_KEYS : CFG_KEYS.filter(k => k !== 'workDays');
+        return hash(JSON.stringify(keys.map(k => {
             let v = c[k];
             if (k === 'holidayMode' && !v) v = 'shift';
             if (Array.isArray(v)) v = v.map(Number).sort((a, b) => a - b);
@@ -140,6 +155,7 @@
         if (App._loadPlan._rpnWrapped) return;
         const orig = App._loadPlan;
         App._loadPlan = async function () {
+            try { bridge.flushSaves && bridge.flushSaves(); } catch (e) {}   // §11: ส่งงานบันทึกที่รออยู่ของเดือนเดิมก่อนล้าง State
             cal.loading++; cal.gen++;
             try { return await orig.apply(this, arguments); }
             finally { cal.loading--; cal.gen++; cal.done = {}; }
@@ -153,13 +169,25 @@
     const DocProto = fs.DocumentReference && fs.DocumentReference.prototype;
     const origSet = DocProto && DocProto.set;
 
+    // ✅ FIX (2026-10-16): rpnCal ของสายถูกลบ/ไม่ได้แนบ → ต้องลบ entry ใน rpnCalIndex ของเดือนนั้นด้วย
+    // ไม่งั้น reconcile เห็น index ตรงกับที่คำนวณได้แล้วข้ามไปตลอด เอกสารสายจึงไม่มี rpnCal ค้างถาวร
+    // (เจอ TEST_DAYOFF ธ.ค. 402V05: index มี hash แต่เอกสารไม่มี rpnCal — แอปเซลถอยไปใช้ CalendarCtrl)
+    const dropIndex = (ref, m) => {
+        if (m[2] === cal.indexYM) { if (cal.index) delete cal.index[m[3]]; delete cal.written[m[3]]; cal.done[m[3]] = false; }
+        try {
+            const planRef = ref.parent && ref.parent.parent;
+            if (planRef && origSet) origSet.call(planRef, { rpnCalIndex: { [m[3]]: fs.FieldValue.delete() } }, { merge: true }).catch(() => {});
+        } catch (e) {}
+    };
+    const noCal = (ref, m, data, opts) => {
+        dropIndex(ref, m);
+        return (opts && (opts.merge || opts.mergeFields)) ? Object.assign({}, data, { rpnCal: fs.FieldValue.delete() }) : data;
+    };
     // บันทึกสาย (เดือนที่เปิดอยู่) → แนบ rpnCal ไปในคำสั่งเขียนเดียวกัน
     const injectCal = (ref, data, opts) => {
         const m = ROUTE_RE.exec(ref.path || '');
         if (!m || !data || !Array.isArray(data.stores) || m[3] === UNASSIGNED || !calReady()) return data;
-        if (m[2] !== curYM() || cal.loading) {                           // เดือนอื่น / กำลังสลับเดือน — คำนวณไม่ได้ ล้างของเดิมกันค้าง
-            return (opts && (opts.merge || opts.mergeFields)) ? Object.assign({}, data, { rpnCal: fs.FieldValue.delete() }) : data;
-        }
+        if (m[2] !== curYM() || cal.loading) return noCal(ref, m, data, opts);   // เดือนอื่น / กำลังสลับเดือน — คำนวณไม่ได้ ล้างของเดิมกันค้าง
         let c = null;
         try { if (sigOf(data.stores) === sigOf(State.db.routes[m[3]])) c = calPayload(m[3]); } catch (e) { console.warn('[rpnCal]', e); }
         if (c) {
@@ -174,8 +202,7 @@
             return Object.assign({}, data, { rpnCal: c });
         }
         // ข้อมูลที่เขียนไม่ใช่ชุดใน State — คำนวณไม่ได้ ล้างของเดิมทิ้งกันแอปเซลใช้วันที่ค้าง
-        if (opts && (opts.merge || opts.mergeFields)) return Object.assign({}, data, { rpnCal: fs.FieldValue.delete() });
-        return data;
+        return noCal(ref, m, data, opts);
     };
     // เขียนปฏิทิน (ของเดือน หรือ override รายสาย) → วันที่ของทุกสายในเดือนนั้นอาจเปลี่ยน
     const touchesCalendar = (ref, data) => {
@@ -186,12 +213,132 @@
         return !!(m && 'calendarOverride' in data && !Array.isArray(data.stores));
     };
 
+    // ✅ FIX (2026-10-16): ด่านสุดท้ายกันบันทึก "ร้านของสายอื่น" ทับสายนี้ (บัค 402V12 พ.ย. ถูกทับด้วยร้าน 402V01 — ดู §10)
+    // ร้านที่จะเขียนลงสาย X เกือบทั้งหมด (≥ 90% ทั้งสองฝั่ง) เป็นชุดเดียวกับที่สาย Y อื่นถืออยู่ในหน่วยความจำ = ผิดแน่
+    // (ย้ายร้านข้ามสาย / สร้างสายใหม่จากร้านสายอื่น ร้านจะออกจากสายต้นทางไปแล้ว ชุดจึงไม่ซ้ำกัน)
+    const aliasGuard = (ref, data) => {
+        try {
+            const m = ROUTE_RE.exec((ref && ref.path) || '');
+            if (!m || !data || !Array.isArray(data.stores) || m[3] === UNASSIGNED) return '';
+            if (typeof State === 'undefined' || !State.db || !State.db.routes || m[2] !== curYM()) return '';
+            const act = data.stores.filter(s => s && !s.inactive);
+            const ids = new Set(act.map(s => String(s.id)));
+            if (ids.size < 5) return '';
+            // เจ้าของจริงของชุดร้าน = Salesman Code ที่มากสุด — ตอนสองสายชี้อาร์เรย์เดียวกัน (saveOpen เขียนทั้งคู่)
+            // ต้องปล่อยสายเจ้าของผ่าน ไม่งั้นงานที่แก้ในสายนั้นหายไปด้วย
+            const tally = {};
+            act.forEach(s => { const c = s.salesCode || s.route; if (c) tally[c] = (tally[c] || 0) + 1; });
+            const owner = (Object.entries(tally).sort((a, b) => b[1] - a[1])[0] || [])[0];
+            if (owner === m[3]) return '';
+            // ✅ FIX (2026-11-15): เดิมเทียบเฉพาะสายเจ้าของ (owner) — หลุดกรณีชุดร้านมาจาก "รอจัดสาย" ที่ salesCode ปนกันหลายสาย
+            // (406V05 พ.ย. ถูกทับด้วยกองรอจัดสาย 11 ร้าน · owner คำนวณได้ 406V04 จึงไม่เคยเทียบกับกองรอจัดสาย)
+            // → เทียบกับทุกสายอื่นในหน่วยความจำ รวมรอจัดสาย
+            for (const [rt, list] of Object.entries(State.db.routes)) {
+                if (rt === m[3] || !Array.isArray(list)) continue;
+                const other = list.filter(s => s && !s.inactive).map(s => String(s.id));
+                if (other.length < 5) continue;
+                const both = other.filter(id => ids.has(id)).length;
+                if (both >= 0.9 * ids.size && both >= 0.9 * other.length) {
+                    console.error(`[rpn-online] กันบันทึก: ร้านที่จะเขียนลง ${m[3]} เป็นชุดเดียวกับสาย ${rt} (${both} ร้าน)`);
+                    reloadRoute(m[2], m[3]);
+                    try { UI.showErrorToast(`⛔ ไม่บันทึก ${m[3]} — ร้านที่จะบันทึกเป็นของสาย ${rt} (หน้าจอสลับสายไม่ตรงกัน) โหลดสาย ${m[3]} จาก server ใหม่แล้ว`); } catch (e) {}
+                    return `ไม่บันทึก ${m[3]}: ร้านเป็นชุดเดียวกับสาย ${rt}`;
+                }
+            }
+        } catch (e) { console.warn('[aliasGuard]', e); }
+        return '';
+    };
+    // App.saveDB ของ RPN ทำ State.db.routes[สายที่แก้] = State.stores ก่อนเขียน → หน่วยความจำของสายนั้นเสียไปแล้ว ต้องโหลดคืนจาก server
+    const reloadRoute = (ym, rt) => {
+        App.planRoutesCol(ym).doc(rt).get({ source: 'server' }).then(d => {
+            if (curYM() !== ym) return;
+            State.db.routes[rt] = d.exists ? (d.data().stores || []) : [];
+            try { if (typeof MultiRoute !== 'undefined' && MultiRoute.rebuild) MultiRoute.rebuild(); } catch (e) {}
+            try { Runs._memoClear && Runs._memoClear(); UI.render(); } catch (e) {}
+        }).catch(e => console.warn('[aliasGuard] reload', e));
+    };
+
+    // ✅ FIX (2026-10-16): RPN ใส่ค่า undefined ในร้าน (เช่น removed.js: wasPlan.fqs / wasPlan.runOf ของร้านที่ไม่มีค่านั้น)
+    // local-firebase.js ของ RPN ยอม แต่ Firestore จริงปฏิเสธทั้งคำสั่ง ("Unsupported field value: undefined")
+    // → ปุ่ม "เอาออกจากแผน" บันทึกไม่ได้เงียบ ๆ (เจอ 402 พ.ย. 109 ร้าน) · ตัด key ที่เป็น undefined ออกก่อนเขียน stores
+    const stripUndef = (v) => {
+        if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) { if (v[i] === undefined) v[i] = null; else stripUndef(v[i]); } }
+        else if (v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype) {
+            Object.keys(v).forEach(k => { if (v[k] === undefined) delete v[k]; else stripUndef(v[k]); });
+        }
+        return v;
+    };
+    // ✅ NEW (2026-10-17, ผู้ใช้ขอ): ร้านที่จัดลงวันแล้วแต่ยังไม่มีชื่อตลาด (ร้านเปิดใหม่จากกองรอจัดสาย / ซิงก์ Master)
+    // → ใช้ชื่อตลาดของวันนั้น (ชื่อที่ร้านอื่นในวันเดียวกันของสายนี้ใช้มากที่สุด) ทำทุกครั้งที่บันทึกเอกสารสาย
+    // ไม่แตะร้านที่มีชื่อตลาดอยู่แล้ว · วันที่ยังไม่มีร้านไหนมีชื่อ = ปล่อยว่างไว้
+    const fillMarket = (stores) => {
+        const tally = {};
+        stores.forEach(s => {
+            if (!s || s.inactive || !s.marketName) return;
+            (s.days || []).forEach(d => { const t = tally[d] || (tally[d] = {}); t[s.marketName] = (t[s.marketName] || 0) + 1; });
+        });
+        const top = (d) => { const t = tally[d]; return t ? Object.entries(t).sort((a, b) => b[1] - a[1])[0][0] : ''; };
+        let n = 0;
+        stores.forEach(s => {
+            if (!s || s.inactive || s.marketName || !(s.days || []).length) return;
+            const name = s.days.map(top).find(Boolean);
+            if (name) { s.marketName = name; n++; }
+        });
+        return n;
+    };
+
+    // ✅ FIX (2026-10-16): Geo Tree (geo-tree.js) เก็บ cust[รหัสร้าน] = [[Node, วันเริ่ม, วันจบ], ...] = array ซ้อน array
+    // local-firebase.js ยอม แต่ Firestore จริงไม่รองรับ (และเดิม firestore.rules ไม่มีกฎของ meta/ เลย) → นำเข้า Geo Tree
+    // ออนไลน์ไม่สำเร็จ ส่งออก DMS ถูกบล็อกเมื่อมีร้านอยู่สายที่ไม่ตรง Salesman Code
+    // → ตอนเขียน แปลงแต่ละรายการเป็นข้อความ "Node\tวันเริ่ม\tวันจบ" · ตอนอ่านแปลงกลับ (geo-tree.js เห็นรูปเดิม)
+    const GEO_RE = /^appData\/[^/]+\/meta\/geoTree$/;
+    const geoEncode = (data) => {
+        if (!data || !data.cust || typeof data.cust !== 'object' || data._enc) return data;
+        const cust = {};
+        Object.keys(data.cust).forEach(c => {
+            const v = data.cust[c];
+            cust[c] = Array.isArray(v) ? v.map(x => Array.isArray(x) ? x.map(y => y == null ? '' : String(y)).join('\t') : String(x)) : v;
+        });
+        return Object.assign({}, data, { cust, _enc: 'tsv1' });
+    };
+    const geoDecode = (data) => {
+        if (!data || data._enc !== 'tsv1' || !data.cust) return data;
+        const cust = {};
+        Object.keys(data.cust).forEach(c => {
+            const v = data.cust[c];
+            cust[c] = Array.isArray(v) ? v.map(x => typeof x === 'string' ? x.split('\t') : x) : v;
+        });
+        const out = Object.assign({}, data, { cust });
+        delete out._enc;
+        return out;
+    };
+    if (DocProto && typeof DocProto.get === 'function' && !DocProto.get._rpnGeo) {
+        const origGet = DocProto.get;
+        DocProto.get = function () {
+            const p = origGet.apply(this, arguments);
+            if (!GEO_RE.test(this.path || '')) return p;
+            return Promise.resolve(p).then(snap => (snap && snap.exists) ? {
+                exists: true, id: snap.id, ref: snap.ref, metadata: snap.metadata,
+                data: () => geoDecode(snap.data()), get: (f) => geoDecode(snap.data())[f],
+            } : snap);
+        };
+        DocProto.get._rpnGeo = true;
+    }
+
     if (DocProto) {
         ['set', 'update', 'delete'].forEach(n => {
             const orig = DocProto[n];
             if (typeof orig !== 'function' || orig._rpnWrapped) return;
             DocProto[n] = function (data, opts) {
+                if (n !== 'delete') { const why = aliasGuard(this, data); if (why) return Promise.reject(new Error(why)); }
+                if (n === 'set' && GEO_RE.test(this.path || '')) data = geoEncode(data);
+                if (n === 'set' && data && Array.isArray(data.stores)) {
+                    const rm = ROUTE_RE.exec(this.path || '');
+                    if (rm && rm[3] !== UNASSIGNED) { try { fillMarket(data.stores); } catch (e) { console.warn('[fillMarket]', e); } }
+                }
                 mark();
+                // ตัด undefined ทุกคำสั่งเขียนใต้ appData/ (เดิมเฉพาะ stores ของเอกสารสาย) — เอกสารแผน/ศูนย์ก็โดนปฏิเสธทั้งคำสั่งได้เหมือนกัน
+                if (n !== 'delete' && data && typeof data === 'object' && /^appData\//.test(this.path || '')) stripUndef(data);
                 if (n === 'set') data = injectCal(this, data, opts);
                 const p = (n === 'delete') ? orig.call(this) : orig.call(this, data, opts);
                 if (n !== 'delete' && touchesCalendar(this, data)) {
@@ -233,7 +380,18 @@
             const planRef = App.planRef(ym);
             if (!cal.index) {
                 const snap = await planRef.get();
-                cal.index = (snap.exists && snap.data().rpnCalIndex) || {};
+                const idx = Object.assign({}, (snap.exists && snap.data().rpnCalIndex) || {});
+                // ✅ FIX (2026-10-16): index ที่ค้างจากก่อนมี dropIndex — สายที่เอกสารไม่มี rpnCal (หรือไม่มี cfg = รุ่นก่อน 2026-10-09)
+                // ให้ถือว่ายังไม่ได้เขียน (อ่านเอกสารสายครั้งเดียวต่อการเปิดเดือน ไม่เขียนถ้าไม่จำเป็น)
+                await Promise.all(routes.filter(r => idx[r]).map(async (r) => {
+                    try {
+                        const d = await App.planRoutesCol(ym).doc(r).get();
+                        const rc = d.exists && d.data().rpnCal;
+                        if (!rc || !rc.cfg || !rc.days) delete idx[r];
+                    } catch (e) {}
+                }));
+                if (!still()) return;
+                cal.index = idx;
             }
             cal.need = false;
             let changed = false;
@@ -650,8 +808,15 @@
             return order.sort((a, b) => c[b] - c[a]);
         };
         const digits = String(day).replace(/[^0-9]/g, '');
-        return [route, digits ? 'D' + digits.padStart(2, '0') : '', ...rank('subDistrict').slice(0, 2),
-            rank('district')[0] || '', rank('province')[0] || ''].filter(Boolean).join(' ');
+        const parts = [route, digits ? 'D' + digits.padStart(2, '0') : '', ...rank('subDistrict').slice(0, 2),
+            rank('district')[0] || '', rank('province')[0] || ''].filter(Boolean);
+        // ✅ (2026-11-16) RPN V1.0.4: ชื่อ Cycle ใน DMS (สาย + D + เลข 2 หลัก + ชื่อตลาด) ไม่เกิน 50 ตัวอักษร
+        // ช่องชื่อตลาดของ RPN ล็อกไว้ที่ RoadMaster.nameMax(สาย) → ตัดคำท้ายออกทีละคำจนพอดี (ไม่ตัดกลางคำ)
+        let max = 0;
+        try { max = (RoadMaster && RoadMaster.nameMax) ? RoadMaster.nameMax(route) : 0; } catch (e) {}
+        while (max && parts.length > 1 && parts.join(' ').length > max) parts.pop();
+        const out = parts.join(' ');
+        return max && out.length > max ? out.slice(0, max) : out;
     };
     const escH = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const LEGACY = '__legacy__';
@@ -729,8 +894,12 @@
     // (2026-10-10, 402C02 พ.ย.) ① ติ๊กสายในโหมด "เลือกเฉพาะสาย" ไม่โหลดปฏิทินของสายนั้น (มีแต่ปุ่ม "แก้ไข" ที่โหลด)
     // ฟอร์มยังเป็นค่าของศูนย์ → เห็นเหมือนค่าที่ตั้งไว้หาย และถ้ากดบันทึกก็เขียนค่าศูนย์ทับของสาย
     // ② เลื่อนเดือนด้วยลูกศร ป้าย "✓ ตั้งค่าแล้ว" ยังเป็นของเดือนที่เปิด modal (loadOverrides ของ cal-ui โหลดตอน open เท่านั้น)
+    // ✅ (2026-11-16) ส่วนกลางแก้ทั้ง 2 ข้อแล้วใน V1.0.1 (HQ ข1 · ข2 — cal-ui.js tick เรียก _loadConfig เอง, shiftMonth โหลด override เอง)
+    // → RPN ≥ 1.0.1 ไม่ครอบซ้ำ (ครอบซ้ำ = โหลดฟอร์มสองรอบพร้อมกัน) · เก็บโค้ดไว้เผื่อย้อนกลับไปใช้เวอร์ชันเก่า
+    const hqFixedCal = () => { const v = (window.AppChecks && AppChecks.VER) || ''; return !!v && v.localeCompare('1.0.1', undefined, { numeric: true }) >= 0; };
     const wireCal = () => {
         if (typeof CalendarAdmin === 'undefined' || !window.CalUI || !CalendarAdmin._calUiWired) return false;
+        if (hqFixedCal()) return true;
         if (CalendarAdmin._rpnOnlineWired) return true;
         CalendarAdmin._rpnOnlineWired = true;
         const S = CalUI._state;
@@ -768,7 +937,217 @@
         return true;
     };
 
+    // ── 10) กัน "บันทึกร้านของสายอื่นทับสายที่กำลังแก้" (บัคของ RPN — 402V12 พ.ย. ถูกทับด้วยร้าน 402V01, 2026-10-16) ──
+    // ต้นเหตุ: multi-route.js — เมื่อตัวกรองเหลือสายเดียว MultiRoute.rebuild() ตั้ง State.stores = ร้านของสายในตัวกรอง
+    // (open[0]) แต่ไม่เปลี่ยน State.localActiveRoute · App.saveDB (admin-data.js) ทำ State.db.routes[localActiveRoute] = State.stores
+    // แล้วเขียนลงเอกสารของ localActiveRoute → เช่น เปิด V01+V12 เลือกแก้ V12 แล้วติ๊ก V12 ออก → แก้อะไรก็ตาม → V12 = ร้าน V01
+    // ① ตัวกรองเหลือสายเดียว → ตั้งสายที่กำลังแก้เป็นสายนั้น (หน้าจอกับสายที่แก้ตรงกันเสมอ)
+    // ② App.saveDB ตอนสองค่านี้ไม่ตรงกัน → บันทึกลงสายที่แสดงอยู่ (ร้านที่แก้อยู่ในอาร์เรย์ของสายนั้น) แทนการทับสายอื่น
+    // ③ ด่านสุดท้ายที่ตัวเขียน Firestore (aliasGuard ใน §5)
+    const shownRoute = () => {
+        try {
+            if (typeof MultiRoute === 'undefined' || MultiRoute.multi) return '';
+            const o = MultiRoute.open || [];
+            return o.length === 1 ? o[0] : '';
+        } catch (e) { return ''; }
+    };
+    const wireActive = () => {
+        if (typeof MultiRoute === 'undefined' || typeof App === 'undefined' || !App.saveDB || !App.switchRoute) return false;
+        if (MultiRoute._rpnActiveWired) return true;
+        MultiRoute._rpnActiveWired = true;
+        const syncActive = () => {
+            const r = shownRoute();
+            if (r && r !== State.localActiveRoute && Array.isArray(State.db.routes[r])) {
+                console.warn(`[rpn-online] ตัวกรองเหลือ ${r} แต่สายที่กำลังแก้เป็น ${State.localActiveRoute} → สลับสายที่แก้เป็น ${r}`);
+                App.switchRoute(r);
+            }
+        };
+        ['setOpen', 'toggleRoute', 'openOne', 'openAll', 'openSuggested'].forEach(n => {
+            const o = MultiRoute[n];
+            if (typeof o !== 'function') return;
+            MultiRoute[n] = function () { const r = o.apply(this, arguments); try { syncActive(); } catch (e) {} return r; };
+        });
+        const origSave = App.saveDB;
+        App.saveDB = function () {
+            const r = shownRoute(), act = State.localActiveRoute;
+            if (r && act && r !== act && State.stores === State.db.routes[r]) {
+                console.warn(`[rpn-online] saveDB: หน้าจอแสดง ${r} แต่สายที่แก้เป็น ${act} → บันทึกลง ${r}`);
+                State.localActiveRoute = r;
+                try { localStorage.setItem(`last_route_${App._currentPlanYM}`, r); } catch (e) {}
+            }
+            return origSave.apply(this, arguments);
+        };
+        return true;
+    };
+
+    // ── 11) ความเร็วตอนจัดแผน (2026-11-18, ผู้ใช้ขอ — "จัดแพลน map ช้า ยิ่งทำหลายร้านยิ่งช้า") ──────────────
+    // วัดบน RPN V1.0.4 (402, ~650 ร้าน): ทุกคลิก RPN วาดจอใหม่ทั้งหมด (~0.35 วิ) + App.saveDB อัปโหลดร้านทั้งสาย (~250 KB)
+    // ทันที — แม้แค่ติ๊กเลือกร้าน · changeDay / assignSelected วาด 2 รอบ + บันทึก 2 รอบต่อคลิก (seq-tools/multi-day ครอบซ้ำ)
+    // ① รวมการบันทึก: คำสั่งเขียนแบบที่ saveDB ใช้ (set merge ของเอกสารสาย {stores, confirmed*} / เอกสารแผน {routeList,
+    //    cycleDays, updatedAt}) ไม่ส่งทันที — รอหยุดแก้ SAVE_WAIT (ไม่เกิน SAVE_MAX นับจากครั้งแรก) แล้วส่งครั้งเดียวต่อเอกสาร
+    //    · ร้านไม่เปลี่ยนนอกจาก selected (ติ๊กเลือก) = ไม่ส่ง (และไม่ล้าง "ยืนยันรับสาย" ของเซล)
+    //    · ส่งที่ค้างทันทีก่อน: คำสั่งเขียนอื่นทุกชนิด (update/delete/batch/add/transaction/set แบบอื่น) · อ่าน (get) · สลับเดือน
+    //      (_loadPlan) · สลับสาย · ซ่อน/ปิดหน้า · หน้า admin ออกจากแท็บวางแผน (RpnHost.leave → RPNBridge.flushSaves)
+    //    · ตัวเขียนชั้นใน (§5 aliasGuard/fillMarket/injectCal + plan-lock) ทำงานตอนส่งจริงตามเดิม
+    // ② รวมการวาดจอ: ระหว่าง StoreMgr.changeDay / assignSelected (เส้นทางที่วาด 2 รอบ) เก็บคำสั่งวาด/บันทึกไว้ แล้ววาด 1 รอบ
+    //    + บันทึก 1 รอบตอนจบฟังก์ชัน (ยังเป็น synchronous — ไม่มีโค้ดไหนเห็นจอเก่าหลังฟังก์ชันจบ)
+    const SAVE_WAIT = 1200, SAVE_MAX = 5000;
+    const sv = { pend: new Map(), fly: new Map(), last: new Map(), tmr: 0, first: 0 };
+    const ROUTE_KEYS = ['stores', 'confirmedBy', 'confirmedAt'], PLAN_KEYS = ['routeList', 'cycleDays', 'updatedAt'];
+    const deferrable = (path, data, opts) => {
+        if (!opts || opts.merge !== true || !data || typeof data !== 'object') return false;
+        const ks = Object.keys(data);
+        const m = ROUTE_RE.exec(path) || PLAN_RE.exec(path);
+        if (!m || (window.PlanLock && PlanLock.isLocked && PlanLock.isLocked(m[2]))) return false;   // เดือนล็อก — ให้ปฏิเสธทันทีตามเดิม
+        if (ROUTE_RE.test(path)) return Array.isArray(data.stores) && ks.every(k => ROUTE_KEYS.includes(k));
+        return ks.length > 0 && ks.every(k => PLAN_KEYS.includes(k));
+    };
+    const keyOf = (path, data) => {
+        try {
+            return ROUTE_RE.test(path) ? JSON.stringify(data.stores, (k, v) => k === 'selected' ? undefined : v)
+                : JSON.stringify([data.routeList, data.cycleDays]);
+        } catch (e) { return null; }
+    };
+    const saveBadge = () => {
+        let el = document.getElementById('rpn-save-pending');
+        const n = sv.pend.size + sv.fly.size;
+        if (!n) { if (el) el.remove(); return; }
+        if (!el) {
+            el = document.createElement('div');
+            el.id = 'rpn-save-pending';
+            el.style.cssText = 'position:fixed;bottom:10px;left:10px;z-index:9998;background:#334155;color:#fff;padding:4px 12px;' +
+                'border-radius:999px;font-size:11px;font-weight:700;opacity:.85;pointer-events:none;';
+            document.body.appendChild(el);
+        }
+        el.textContent = sv.pend.size ? '⏳ รอบันทึก…' : '☁️ กำลังบันทึก…';
+    };
+    let innerSet = null;
+    const flushOne = (path) => {
+        const p = sv.pend.get(path);
+        if (!p) return;
+        sv.pend.delete(path);
+        let pr;
+        const k = keyOf(path, p.data);
+        if (k !== null && sv.last.get(path) === k) pr = Promise.resolve();          // ไม่มีอะไรเปลี่ยน (นอกจากติ๊กเลือก) — ไม่ส่ง
+        else {
+            try { pr = Promise.resolve(innerSet.call(p.ref, p.data, p.opts)); } catch (e) { pr = Promise.reject(e); }
+            const k2 = keyOf(path, p.data);                                          // หลัง fillMarket/stripUndef แก้ร้านในที่
+            pr = pr.then(r => { if (k2 !== null) sv.last.set(path, k2); return r; }, e => { sv.last.delete(path); throw e; });
+            const f = pr.catch(() => {}).then(() => { if (sv.fly.get(path) === f) sv.fly.delete(path); saveBadge(); });
+            sv.fly.set(path, f);
+        }
+        p.waiters.forEach(w => pr.then(w.res, w.rej));
+    };
+    const flushSaves = () => {
+        clearTimeout(sv.tmr); sv.tmr = 0; sv.first = 0;
+        if (!sv.pend.size) return Promise.all([...sv.fly.values()]);
+        [...sv.pend.keys()].forEach(flushOne);                                        // ลำดับเดิม: เอกสารสายก่อน แล้วเอกสารแผน
+        saveBadge();
+        return Promise.all([...sv.fly.values()]);
+    };
+    bridge.flushSaves = flushSaves;
+    bridge.pendingSaves = () => sv.pend.size + sv.fly.size;
+    const within = (p, ms) => Promise.race([p, new Promise(r => setTimeout(r, ms))]);
+    if (DocProto && DocProto.set && !DocProto.set._rpnDefer) {
+        innerSet = DocProto.set;
+        DocProto.set = function (data, opts) {
+            const path = this.path || '';
+            if (!deferrable(path, data, opts)) {
+                flushSaves(); sv.last.delete(path);
+                return innerSet.apply(this, arguments);
+            }
+            mark();
+            const ref = this;
+            return new Promise((res, rej) => {
+                const prev = sv.pend.get(path);
+                if (prev) { prev.data = Object.assign({}, prev.data, data); prev.ref = ref; prev.waiters.push({ res, rej }); }
+                else sv.pend.set(path, { ref, data: Object.assign({}, data), opts, waiters: [{ res, rej }] });
+                if (!sv.first) sv.first = Date.now();
+                clearTimeout(sv.tmr);
+                sv.tmr = setTimeout(flushSaves, Math.max(0, Math.min(SAVE_WAIT, sv.first + SAVE_MAX - Date.now())));
+                saveBadge();
+            });
+        };
+        DocProto.set._rpnDefer = true;
+        ['update', 'delete'].forEach(n => {
+            const o = DocProto[n];
+            if (typeof o !== 'function') return;
+            DocProto[n] = function () { flushSaves(); sv.last.delete(this.path || ''); return o.apply(this, arguments); };
+        });
+        const og = DocProto.get;
+        DocProto.get = function () {
+            const path = this.path || '', args = arguments, self = this;
+            flushSaves();
+            const f = sv.fly.get(path);
+            return f ? within(f, 8000).then(() => og.apply(self, args)) : og.apply(self, args);   // อ่านเอกสารที่เพิ่งส่ง — รอให้ server รับก่อน
+        };
+        const Q = fs.Query && fs.Query.prototype;
+        if (Q && Q.get) {
+            const oq = Q.get;
+            Q.get = function () {
+                const args = arguments, self = this;
+                flushSaves();
+                return sv.fly.size ? within(Promise.all([...sv.fly.values()]), 8000).then(() => oq.apply(self, args)) : oq.apply(self, args);
+            };
+        }
+        [[fs.WriteBatch && fs.WriteBatch.prototype, 'commit'], [fs.CollectionReference && fs.CollectionReference.prototype, 'add'],
+         [fs.Firestore && fs.Firestore.prototype, 'runTransaction']].forEach(([proto, n]) => {
+            if (!proto || typeof proto[n] !== 'function') return;
+            const o = proto[n];
+            proto[n] = function () { flushSaves(); sv.last.clear(); return o.apply(this, arguments); };
+        });
+        window.addEventListener('pagehide', flushSaves);
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSaves(); });
+        window.addEventListener('beforeunload', (e) => {
+            if (!sv.pend.size) return;
+            flushSaves();
+            e.preventDefault(); e.returnValue = '';                                  // ให้เวลาส่งให้เสร็จ (มักไม่ถึงตรงนี้ — รอแค่ ~1 วิ)
+        });
+    }
+    // ② รวมการวาดจอ/บันทึกภายในฟังก์ชันเดียว
+    const batchOne = (obj, name) => {
+        const f = obj && obj[name];
+        if (typeof f !== 'function' || f._rpnBatch) return !!(f && f._rpnBatch);
+        const w = function () {
+            if (UI.render._rpnHold) return f.apply(this, arguments);                 // ซ้อนกันอยู่แล้ว — ชั้นนอกสุดจัดการ
+            const R = UI.render, S = App.saveDB;
+            let r = 0, s = 0;
+            UI.render = function () { r++; }; UI.render._rpnHold = true;
+            App.saveDB = function () { s++; };
+            try { return f.apply(this, arguments); }
+            finally {
+                UI.render = R; App.saveDB = S;
+                if (s) { try { App.saveDB(); } catch (e) { console.warn('[rpn-online] saveDB', e); } }
+                if (r) UI.render();
+            }
+        };
+        w._rpnBatch = true;
+        obj[name] = w;
+        return true;
+    };
+    const wireBatch = () => {
+        if (typeof StoreMgr === 'undefined' || typeof UI === 'undefined' || typeof App === 'undefined') return false;
+        return ['changeDay', 'assignSelected'].map(n => batchOne(StoreMgr, n)).every(Boolean);
+    };
+    const wireSwitchFlush = () => {
+        if (typeof App === 'undefined' || typeof App.switchRoute !== 'function') return false;
+        if (App.switchRoute._rpnFlush) return true;
+        const o = App.switchRoute;
+        App.switchRoute = function () { flushSaves(); return o.apply(this, arguments); };
+        App.switchRoute._rpnFlush = true;
+        return true;
+    };
+
     document.addEventListener('DOMContentLoaded', () => {
+        // §11 ครอบชั้นนอกสุด — multi-day.js / seq-tools.js / multi-route.js ครอบหลัง DOMContentLoaded + 2.5 วิ
+        // · ตรวจซ้ำเป็นระยะ ถ้ามีโมดูลครอบทับทีหลังก็ครอบชั้นนอกอีกรอบ (ซ้อนกันได้ ชั้นนอกสุดคุม)
+        [4000, 8000, 15000, 30000].forEach(t => setTimeout(() => { try { wireBatch(); wireSwitchFlush(); } catch (e) {} }, t));
+        // multi-route.js ครอบ App.saveDB / switchRoute หลัง DOMContentLoaded + setTimeout — รอให้ครอบเสร็จก่อน แล้วค่อยครอบชั้นนอก
+        const tryActive = (k) => {
+            const ready = typeof App !== 'undefined' && App.switchRoute && (String(App.switchRoute).includes('open.push') || k >= 20);
+            if (!(ready && wireActive()) && k < 40) setTimeout(() => tryActive(k + 1), 500);
+        };
+        setTimeout(() => tryActive(0), 1500);
         const tryCopy = (k) => { if (!wireCopy() && k < 40) setTimeout(() => tryCopy(k + 1), 500); };
         setTimeout(() => tryCopy(0), 1500);
         const tryCal = (k) => { if (!wireCal() && k < 40) setTimeout(() => tryCal(k + 1), 500); };
