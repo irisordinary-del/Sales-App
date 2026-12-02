@@ -127,6 +127,92 @@ function _getTabKey() {
     catch(e) { return 'sales_last_tab_guest'; }
 }
 
+// ==========================================
+// 🗺️ RouteNav — เปิดร้านทั้งวันใน Google Maps (✅ NEW 2026-12-02)
+// ลิงก์ Google Maps ใส่ได้ ~10 จุดต่อครั้ง (จุดแวะ 9 + ปลายทาง 1) → แบ่งร้านตามลำดับคิวเป็นช่วงละ 10 ร้าน
+// ไม่ใส่ origin = Google Maps เริ่มจากตำแหน่งปัจจุบันของผู้ใช้ (จบช่วงแรกแล้วกดช่วงถัดไปได้เลย)
+// อ่านลำดับจากรายการที่แสดงอยู่ (#route-store-list) — ตรงกับที่เซล/Sup เห็นหลังลากสลับลำดับด้วย
+// ร้านไม่มีพิกัดข้ามไปและแจ้งจำนวน
+// ==========================================
+const RouteNav = {
+    PER_LEG: 10,
+
+    syncButton: (count) => {
+        const b = document.getElementById('gmaps-day-btn');
+        if (b) b.style.display = count > 0 ? 'block' : 'none';
+    },
+
+    _stores: () => {
+        const ids = [...document.querySelectorAll('#route-store-list > .store-item[data-id]')].map(el => el.getAttribute('data-id'));
+        const byId = new Map((State.allStores || []).map(s => [String(s.id), s]));
+        return ids.map((id, i) => ({ s: byId.get(String(id)), seq: i + 1 })).filter(x => x.s);
+    },
+    _hasGeo: (s) => {
+        const lat = Number(s.lat), lng = Number(s.lng);
+        return Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+    },
+    _url: (leg) => {
+        const pt = (x) => `${Number(x.s.lat)},${Number(x.s.lng)}`;
+        const dest = leg[leg.length - 1];
+        const way  = leg.slice(0, -1).map(pt).join('|');
+        return 'https://www.google.com/maps/dir/?api=1&travelmode=driving'
+            + '&destination=' + encodeURIComponent(pt(dest))
+            + (way ? '&waypoints=' + encodeURIComponent(way) : '');
+    },
+    _legs: () => {
+        const all  = RouteNav._stores();
+        const geo  = all.filter(x => RouteNav._hasGeo(x.s));
+        const legs = [];
+        for (let i = 0; i < geo.length; i += RouteNav.PER_LEG) legs.push(geo.slice(i, i + RouteNav.PER_LEG));
+        return { legs, skipped: all.filter(x => !RouteNav._hasGeo(x.s)) };
+    },
+
+    open: () => {
+        const { legs, skipped } = RouteNav._legs();
+        if (!legs.length) { showSalesToast('⚠️ ไม่มีร้านที่มีพิกัดในวันนี้', true); return; }
+        if (legs.length === 1 && !skipped.length) { window.open(RouteNav._url(legs[0]), '_blank'); return; }
+        RouteNav._sheet(legs, skipped);
+    },
+
+    _sheet: (legs, skipped) => {
+        RouteNav.close();
+        const esc = (t) => String(t || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+        const total = legs.reduce((n, l) => n + l.length, 0);
+        const rows = legs.map((leg, i) => {
+            const a = leg[0], z = leg[leg.length - 1];
+            return `<a href="${RouteNav._url(leg)}" target="_blank" rel="noopener" onclick="RouteNav._mark(this)"
+                style="display:flex;align-items:center;gap:10px;padding:12px;border:1px solid #d1fae5;border-radius:12px;background:#f0fdf4;text-decoration:none;color:#065f46;margin-bottom:8px;">
+                <span style="flex-shrink:0;width:30px;height:30px;border-radius:50%;background:#059669;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:13px;">${i + 1}</span>
+                <span style="flex:1;min-width:0;">
+                    <span style="display:block;font-weight:800;font-size:13px;">ช่วงที่ ${i + 1} · ร้านลำดับ ${a.seq}–${z.seq} (${leg.length} ร้าน)</span>
+                    <span style="display:block;font-size:11px;color:#047857;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(a.s.name)} → ${esc(z.s.name)}</span>
+                </span>
+                <span style="flex-shrink:0;font-size:12px;font-weight:800;">เปิด ↗</span>
+            </a>`;
+        }).join('');
+        const skip = skipped.length
+            ? `<div style="font-size:11px;color:#b45309;background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:8px 10px;margin-bottom:8px;">
+                   ⚠️ ข้าม ${skipped.length} ร้านที่ไม่มีพิกัด: ${skipped.map(x => `${x.seq}. ${esc(x.s.name)}`).join(', ')}</div>` : '';
+        const el = document.createElement('div');
+        el.id = 'route-nav-sheet';
+        el.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,0.45);display:flex;align-items:flex-end;justify-content:center;';
+        el.onclick = (e) => { if (e.target === el) RouteNav.close(); };
+        el.innerHTML = `
+            <div style="background:#fff;width:100%;max-width:480px;border-radius:18px 18px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom));max-height:80vh;overflow-y:auto;font-family:inherit;">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+                    <div style="font-weight:900;font-size:15px;color:#111827;">🗺️ เปิดใน Google Maps</div>
+                    <button onclick="RouteNav.close()" aria-label="ปิด" style="border:none;background:none;font-size:20px;color:#9ca3af;cursor:pointer;">✕</button>
+                </div>
+                <div style="font-size:11px;color:#6b7280;margin-bottom:12px;">
+                    ${total} ร้าน ตามลำดับคิว · Google Maps เปิดได้ครั้งละ ${RouteNav.PER_LEG} จุด จึงแบ่งเป็น ${legs.length} ช่วง เริ่มจากตำแหน่งปัจจุบันของคุณ</div>
+                ${skip}${rows}
+            </div>`;
+        document.body.appendChild(el);
+    },
+    _mark: (a) => { a.style.background = '#e5e7eb'; a.style.borderColor = '#d1d5db'; a.style.color = '#4b5563'; },
+    close: () => document.getElementById('route-nav-sheet')?.remove(),
+};
+
 const UI = {
     // ✅ Edit order mode
     _editMode: false,
@@ -1186,6 +1272,7 @@ const Processor = {
         const _mkt     = _markets ? ' · ' + _markets.split(' · ')[0] : '';
         document.getElementById('route-title').innerText =
             `Day ${_dayNum}${_mkt} (${list.length} ร้าน)` + (CalendarCtrl._lastExceptionApplied ? ' ⚠️ ปรับเนื่องจากวันหยุด' : '');
+        RouteNav.syncButton(list.length);
 
         if (sortableList) sortableList.destroy();
         sortableList = Sortable.create(c, {
@@ -3413,6 +3500,7 @@ const SupervisorUI = {
         if (dayBar) dayBar.style.display = show ? 'flex' : 'none';
         const editBtn = document.getElementById('edit-order-btn');
         if (editBtn) editBtn.style.display = show ? 'block' : 'none';
+        if (!show) RouteNav.syncButton(0);
         const confBtn = document.getElementById('confirm-order-btn');
         if (confBtn) confBtn.style.display = 'none';
     },
