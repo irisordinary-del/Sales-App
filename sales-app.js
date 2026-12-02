@@ -94,6 +94,8 @@ const ErrorMsg = {
     translate: (e) => {
         if (!e) return 'เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุ';
         if (e.code && ErrorMsg._map[e.code]) return ErrorMsg._map[e.code];
+        // ข้อความไทยที่โค้ดเรา throw เอง (เช่น 'Username "401" มีอยู่แล้ว') = บอกสาเหตุจริง → แสดงตรง ๆ (2026-12-02)
+        if (!e.code && typeof e.message === 'string' && /[฀-๿]/.test(e.message)) return e.message;
         console.warn('[ErrorMsg] ไม่รู้จัก error code:', e.code, '| message เดิม:', e.message);
         return 'เกิดข้อผิดพลาดที่ไม่คาดคิด กรุณาลองใหม่ หรือติดต่อผู้ดูแลระบบถ้ายังไม่หาย';
     },
