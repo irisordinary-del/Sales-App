@@ -935,9 +935,7 @@ const SalesDashboard = {
                 const matched = CampaignRule.filter(campaign, g, allRows);
                 const bought      = new Set(matched.map(r => String(r.custCode)));
                 const boughtCount = bought.size;
-                const pct         = totalStores > 0 ? Math.round(boughtCount / totalStores * 100) : 0;
-                const vs          = pct - tgtPct;
-                const color       = pct >= tgtPct ? '#10b981' : pct >= tgtPct * 0.8 ? '#f59e0b' : '#ef4444';
+                const P           = CampaignRule.progress(campaign, route, boughtCount, totalStores);
 
                 // SKU coverage
                 const targetSkus = new Set(prodOptions
@@ -953,15 +951,15 @@ const SalesDashboard = {
                 <div style="margin-bottom:14px;">
                     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
                         <span style="font-size:12px;font-weight:700;color:#374151;">${g.name}</span>
-                        <span style="font-size:14px;font-weight:900;color:${color};">${pct}%</span>
+                        <span style="font-size:14px;font-weight:900;color:${P.color};">${P.pct === null ? '—' : P.pct + '%'}</span>
                     </div>
                     <div style="position:relative;height:10px;background:#e5e7eb;border-radius:99px;overflow:visible;margin-bottom:5px;">
-                        <div style="width:${Math.min(pct,100)}%;height:10px;background:${color};border-radius:99px;"></div>
-                        <div style="position:absolute;left:${Math.min(tgtPct,100)}%;top:-3px;width:2px;height:16px;background:#6366f1;border-radius:1px;" title="target ${tgtPct}%"></div>
+                        <div style="width:${P.bar}%;height:10px;background:${P.color};border-radius:99px;"></div>
+                        ${P.mode === 'pct' ? `<div style="position:absolute;left:${Math.min(P.tgtPct,100)}%;top:-3px;width:2px;height:16px;background:#6366f1;border-radius:1px;" title="target ${P.tgtPct}%"></div>` : ''}
                     </div>
                     <div style="display:flex;justify-content:space-between;font-size:10px;">
-                        <span style="color:#111827;font-weight:700;">${boughtCount}<span style="color:#9ca3af;font-weight:400;">/${tgtCount} ร้าน (target)</span></span>
-                        <span style="color:${vs >= 0 ? '#10b981' : '#ef4444'};font-weight:700;">${vs >= 0 ? '+' : ''}${vs}% vs target</span>
+                        <span style="color:#111827;font-weight:700;">${boughtCount}<span style="color:#9ca3af;font-weight:400;">${P.mode === 'none' ? ' ร้าน' : `/${P.tgtCount} ร้าน (target)`}</span></span>
+                        <span style="color:${P.gapColor};font-weight:700;">${P.gapText}</span>
                     </div>
                     <div style="font-size:10px;color:#9ca3af;margin-top:3px;">
                         ร้านทั้งหมดในสาย ${totalStores} ร้าน &nbsp;|&nbsp;
@@ -1635,38 +1633,21 @@ const SupervisorDashboard = {
                     if (!totalOutlets) return '';
 
                     const boughtCount = byRoute[route]?.size || 0;
-                    const pct = Math.round(boughtCount / totalOutlets * 100);
-
-                    const rawTgt = rawTargets[route] ?? null;
-                    let tgtCount, tgtPct;
-                    if (rawTgt !== null) {
-                        if (targetUnit === 'count') {
-                            tgtCount = rawTgt;
-                            tgtPct   = totalOutlets > 0 ? Math.round(rawTgt / totalOutlets * 100) : 0;
-                        } else {
-                            tgtPct   = rawTgt;
-                            tgtCount = Math.round(tgtPct / 100 * totalOutlets);
-                        }
-                    } else {
-                        tgtPct   = defaultTarget;
-                        tgtCount = Math.round(tgtPct / 100 * totalOutlets);
-                    }
-
-                    const vs    = pct - tgtPct;
-                    const color = pct >= tgtPct ? '#10b981' : pct >= tgtPct * 0.8 ? '#f59e0b' : '#ef4444';
+                    const P = CampaignRule.progress(campaign, route, boughtCount, totalOutlets);
+                    const gap = P.mode === 'pct' ? P.gapText.replace(' vs target', '') : P.gapText;
 
                     return `
                     <div style="margin-bottom:8px;">
                         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:3px;">
                             <span style="font-size:11px;font-weight:800;color:#374151;">${route}</span>
                             <span style="font-size:11px;font-weight:700;color:#374151;">
-                                ${boughtCount}/${tgtCount}
-                                <span style="font-size:10px;font-weight:900;color:${color};"> ${pct}%</span>
-                                <span style="font-size:9px;font-weight:600;color:${vs>=0?'#10b981':'#ef4444'};">${vs>=0?'+':''}${vs}%</span>
+                                ${P.mode === 'none' ? `${boughtCount} ร้าน` : `${boughtCount}/${P.tgtCount}`}
+                                ${P.pct === null ? '' : `<span style="font-size:10px;font-weight:900;color:${P.color};"> ${P.pct}%</span>`}
+                                <span style="font-size:9px;font-weight:600;color:${P.gapColor};">${gap}</span>
                             </span>
                         </div>
                         <div style="height:6px;background:#e5e7eb;border-radius:99px;overflow:hidden;">
-                            <div style="width:${Math.min(pct,100)}%;height:6px;background:${color};border-radius:99px;"></div>
+                            <div style="width:${P.bar}%;height:6px;background:${P.color};border-radius:99px;"></div>
                         </div>
                     </div>`;
                 }).join('');

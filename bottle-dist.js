@@ -683,6 +683,36 @@ const CampaignRule = {
         return (rows || []).filter(r => out.has(r));
     },
     hasMin: (c) => (c.groups || []).some(g => Number(g.minQty) > 0),
+    // ความคืบหน้าของสายหนึ่งในการ์ดแคมเปญ (การ์ดเซล + Sup/ASM ใช้ตัวเดียวกัน)
+    //   เป้าเป็น "จำนวนร้าน" (targetUnit 'count' + ตั้งเป้าสายนี้ไว้) → % และบาร์ = ทำได้ ÷ เป้า, ส่วนต่างเป็นจำนวนร้าน
+    //     (เดิม % = ทำได้ ÷ ร้านทั้งสาย แต่ป้ายเป็น ทำได้/เป้า — 402V01 "272/400 52% −24%" อ่านแล้วงง, 2026-12-02)
+    //     เป้า 0 = สายนี้ไม่มีเป้า (เช่นสาย C / รอจัดสาย) → แสดงแค่จำนวนร้าน
+    //   เป้าเป็น % ของร้าน (หรือใช้ defaultTarget) → แบบเดิม: % = ทำได้ ÷ ร้านทั้งสาย, ส่วนต่างเป็นจุด %
+    progress: (c, route, bought, totalStores) => {
+        const unit = c.targetUnit || 'pct';
+        const raw  = (c.routeTargets || {})[route];
+        const has  = raw !== undefined && raw !== null && raw !== '';
+        const tone = (p, t) => p >= t ? '#10b981' : p >= t * 0.8 ? '#f59e0b' : '#ef4444';
+        if (unit === 'count' && has) {
+            const tgt = Number(raw) || 0;
+            if (tgt <= 0) return { mode: 'none', tgtCount: 0, pct: null, bar: 0, color: '#9ca3af', gapText: 'ไม่มีเป้า', gapColor: '#9ca3af' };
+            const pct = Math.round(bought / tgt * 100);
+            const gap = bought - tgt;
+            return {
+                mode: 'count', tgtCount: tgt, pct, bar: Math.min(pct, 100), color: tone(pct, 100),
+                gapText: gap >= 0 ? (gap ? `+${gap.toLocaleString()} ร้าน` : 'ถึงเป้า') : `ขาด ${(-gap).toLocaleString()} ร้าน`,
+                gapColor: gap >= 0 ? '#10b981' : '#ef4444',
+            };
+        }
+        const tgtPct = has ? (unit === 'count' ? (totalStores > 0 ? Math.round(raw / totalStores * 100) : 0) : Number(raw))
+                           : (c.defaultTarget ?? 80);
+        const pct = totalStores > 0 ? Math.round(bought / totalStores * 100) : 0;
+        const vs  = pct - tgtPct;
+        return {
+            mode: 'pct', tgtPct, tgtCount: Math.round(tgtPct / 100 * totalStores), pct, bar: Math.min(pct, 100),
+            color: tone(pct, tgtPct), gapText: `${vs >= 0 ? '+' : ''}${vs}% vs target`, gapColor: vs >= 0 ? '#10b981' : '#ef4444',
+        };
+    },
     // เดือนทั้งหมดของ campaign (startYM..endYM)
     months: (c) => {
         const out = [];
