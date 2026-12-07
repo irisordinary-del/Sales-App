@@ -1606,16 +1606,25 @@ const Dashboard = {
         if (overlay) overlay.remove();
         overlay = document.createElement('div');
         overlay.id = '_camp-detail-overlay';
-        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.55);z-index:9990;display:flex;align-items:flex-start;justify-content:center;padding:24px 16px;overflow-y:auto;';
+        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.55);z-index:9990;display:flex;align-items:center;justify-content:center;padding:16px;';
         overlay.onclick = e => { if (e.target === overlay) overlay.remove(); };
         document.body.appendChild(overlay);
 
+        // กล่องย่อ/ขยายได้: ลากมุมขวาล่าง (resize) หรือกดปุ่ม ⤢ ขยายเต็มจอ — เนื้อหาเลื่อนในกล่อง
+        // (หัวตารางวันที่ + คอลัมน์สาย/รวม ติดอยู่กับที่ตอนเลื่อน, 2026-12-07)
         const box = document.createElement('div');
-        box.style.cssText = 'background:#fff;border-radius:20px;width:100%;max-width:900px;box-shadow:0 20px 60px rgba(0,0,0,0.3);font-family:Prompt,sans-serif;overflow:hidden;';
-        box.innerHTML = `<div style="padding:16px 20px;border-bottom:1px solid #f3f4f6;display:flex;align-items:center;justify-content:space-between;">
+        box.id = '_camp-detail-box';
+        box.style.cssText = 'background:#fff;border-radius:20px;width:min(1100px,96vw);height:min(760px,88vh);min-width:340px;min-height:280px;max-width:100vw;max-height:100vh;resize:both;display:flex;flex-direction:column;box-shadow:0 20px 60px rgba(0,0,0,0.3);font-family:Prompt,sans-serif;overflow:hidden;';
+        const btnCss = 'width:30px;height:30px;border-radius:50%;border:1px solid #e5e7eb;background:#fff;font-size:15px;cursor:pointer;color:#6b7280;';
+        const ctrlHtml = `<div style="display:flex;gap:6px;flex-shrink:0;">
+                <button onclick="Dashboard._toggleCampaignMax()" id="_camp-detail-max" title="ขยายเต็มจอ / ย่อกลับ" style="${btnCss}">⤢</button>
+                <button onclick="document.getElementById('_camp-detail-overlay').remove()" title="ปิด" style="${btnCss}">✕</button>
+            </div>`;
+        box.innerHTML = `<div style="padding:14px 20px;border-bottom:1px solid #f3f4f6;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-shrink:0;">
             <span style="font-size:15px;font-weight:900;color:#111827;">⏳ กำลังโหลด...</span>
-            <button onclick="document.getElementById('_camp-detail-overlay').remove()" style="width:30px;height:30px;border-radius:50%;border:1px solid #e5e7eb;background:#fff;font-size:16px;cursor:pointer;color:#6b7280;">✕</button>
-        </div><div id="_camp-detail-body" style="padding:20px;"><div style="text-align:center;padding:40px;color:#9ca3af;font-size:13px;">⏳ กำลังคำนวณ...</div></div>`;
+            ${ctrlHtml}
+        </div><div id="_camp-detail-tabs" style="padding:12px 20px 0;flex-shrink:0;"></div>
+        <div id="_camp-detail-body" style="padding:12px 20px 16px;flex:1;min-height:0;overflow:auto;"><div style="text-align:center;padding:40px;color:#9ca3af;font-size:13px;">⏳ กำลังคำนวณ...</div></div>`;
         overlay.appendChild(box);
 
         try {
@@ -1663,7 +1672,10 @@ const Dashboard = {
             const defaultTarget = campaign.defaultTarget ?? 80;
 
             // สร้างตาราง: rows = สาย, cols = วันที่ unique
-            const allDates = [...new Set(allRows.filter(r => CampaignRule.inDates(campaign, r)).map(r => r.kpiDate).filter(Boolean))].sort();
+            // kpiDate เป็น "dd/mm/yyyy" — เรียงตามวันที่จริง (เดิม sort แบบข้อความ + new Date() อ่านเป็นเดือน/วันแบบ US → หัวคอลัมน์เพี้ยน/เป็น "/2026")
+            const kIso = d => { try { return BottleDist.parseKpi(d) || ''; } catch(e) { return ''; } };
+            const allDates = [...new Set(allRows.filter(r => CampaignRule.inDates(campaign, r)).map(r => r.kpiDate).filter(Boolean))]
+                .sort((a, b) => (kIso(a) || a).localeCompare(kIso(b) || b));
 
             const startLbl = DateUtil ? DateUtil.ymToThaiShort(campaign.startYM) : campaign.startYM;
             const endLbl   = DateUtil ? DateUtil.ymToThaiShort(campaign.endYM)   : campaign.endYM;
@@ -1675,7 +1687,7 @@ const Dashboard = {
                     <span style="font-size:15px;font-weight:900;color:#111827;">🎯 ${campaign.name}</span>
                     <span style="font-size:11px;color:#9ca3af;font-weight:500;">${CampaignRule.periodLabel(campaign)}</span>
                 </div>
-                <button onclick="document.getElementById('_camp-detail-overlay').remove()" style="width:30px;height:30px;border-radius:50%;border:1px solid #e5e7eb;background:#fff;font-size:16px;cursor:pointer;color:#6b7280;">✕</button>`;
+                ${ctrlHtml}`;
 
             // ── pre-compute groupData (ใช้ร่วมกันทั้ง group tabs และ Daily tab) ──
             const groupData = groups.map(g => {
@@ -1706,11 +1718,58 @@ const Dashboard = {
                 return byRoute;
             });
 
+            // หัวคอลัมน์วันที่: "10/11" + วันในสัปดาห์ (อาทิตย์สีแดง)
+            const WD = ['อา','จ','อ','พ','พฤ','ศ','ส'];
             const dateHeadersHtml = allDates.map(d => {
-                const dt  = new Date(d);
-                const lbl = !isNaN(dt) ? `${dt.getDate()}/${dt.getMonth()+1}` : d.slice(5).replace('_','/');
-                return `<th style="padding:6px 4px;font-size:10px;font-weight:700;color:#6b7280;text-align:center;white-space:nowrap;">${lbl}</th>`;
+                const iso = kIso(d);
+                const dt  = iso ? new Date(iso + 'T00:00:00') : null;
+                const lbl = dt ? `${dt.getDate()}/${dt.getMonth()+1}` : String(d).slice(0, 5);
+                const wd  = dt ? WD[dt.getDay()] : '';
+                const red = dt && dt.getDay() === 0;
+                return `<th title="${d}" style="padding:6px 4px;min-width:34px;font-size:10px;font-weight:700;color:${red ? '#ef4444' : '#6b7280'};text-align:center;white-space:nowrap;background:#f9fafb;position:sticky;top:0;z-index:2;">${lbl}<div style="font-size:9px;font-weight:500;">${wd}</div></th>`;
             }).join('');
+
+            // ตาราง สาย × วัน — คอลัมน์ "สาย" + "รวม" ติดซ้าย, หัววันที่ติดบน (เลื่อนในกล่อง _camp-detail-body)
+            const stickL = (left, bg, z) => `position:sticky;left:${left}px;background:${bg};z-index:${z};`;
+            const buildTable = (rd_all, gName) => {
+                const dayTot = {};
+                const rowsHtml = routes.map(route => {
+                    const rd = rd_all[route];
+                    const P  = rd.P; // CampaignRule.progress — กติกาเดียวกับการ์ด
+                    const cells = allDates.map(d => {
+                        const cnt = rd.byDate[d]?.size || 0;
+                        dayTot[d] = (dayTot[d] || 0) + cnt;
+                        const bg  = cnt > 0 ? (cnt >= rd.tgtCount*0.1 ? '#d1fae5' : '#fef3c7') : '#f9fafb';
+                        const tc  = cnt > 0 ? (cnt >= rd.tgtCount*0.1 ? '#065f46' : '#92400e') : '#d1d5db';
+                        return `<td style="text-align:center;padding:5px 4px;font-size:11px;font-weight:700;color:${tc};background:${bg};border-radius:6px;">${cnt||'—'}</td>`;
+                    }).join('');
+                    return `<tr>
+                        <td style="padding:8px 10px;min-width:64px;font-size:12px;font-weight:800;color:#374151;white-space:nowrap;${stickL(0,'#fff',1)}">${route}</td>
+                        <td style="padding:8px 6px;min-width:62px;text-align:center;${stickL(86,'#fff',1)}box-shadow:2px 0 0 #e5e7eb;">
+                            <span style="font-size:12px;font-weight:900;color:${P.color};">${P.pct === null ? '—' : P.pct + '%'}</span>
+                            <div style="font-size:10px;color:#9ca3af;white-space:nowrap;">${rd.totalBought}${P.mode === 'none' ? ' ร้าน' : '/' + P.tgtCount}</div>
+                        </td>
+                        ${cells}
+                    </tr>`;
+                }).join('');
+                const allBought = routes.reduce((s, r) => s + (rd_all[r]?.totalBought || 0), 0);
+                const totRow = `<tr>
+                    <td style="padding:8px 10px;font-size:11px;font-weight:900;color:#111827;white-space:nowrap;${stickL(0,'#eef2ff',1)}">รวมทุกสาย</td>
+                    <td style="padding:8px 6px;text-align:center;font-size:11px;font-weight:900;color:#4338ca;${stickL(86,'#eef2ff',1)}box-shadow:2px 0 0 #e5e7eb;">${allBought.toLocaleString()}</td>
+                    ${allDates.map(d => `<td style="text-align:center;padding:5px 4px;font-size:11px;font-weight:900;color:#4338ca;background:#eef2ff;border-radius:6px;">${dayTot[d] || '—'}</td>`).join('')}
+                </tr>`;
+                return `<table style="border-collapse:separate;border-spacing:2px;">
+                        <thead><tr>
+                            <th style="padding:8px 10px;min-width:64px;text-align:left;font-size:11px;font-weight:700;color:#6b7280;top:0;${stickL(0,'#f9fafb',3)}">สาย</th>
+                            <th style="padding:8px 6px;min-width:62px;text-align:center;font-size:11px;font-weight:700;color:#6b7280;white-space:nowrap;top:0;${stickL(86,'#f9fafb',3)}">รวม</th>
+                            ${dateHeadersHtml}
+                        </tr></thead>
+                        <tbody>${rowsHtml}${totRow}</tbody>
+                    </table>
+                    <div style="padding:8px 0 0;font-size:10px;color:#9ca3af;position:sticky;left:0;">
+                        💡 ตัวเลข = จำนวนร้านที่ซื้อ "${gName}" วันนั้น · สีเขียว = ดี · สีเหลือง = น้อย · ลากมุมขวาล่างเพื่อย่อ/ขยายกล่อง หรือกด ⤢ ขยายเต็มจอ
+                    </div>`;
+            };
 
             // สร้าง tab per group + Daily tab
             const totalTabs = groups.length + 1;
@@ -1727,43 +1786,8 @@ const Dashboard = {
             ].join('');
 
             // group tabs — สาย × วัน เฉพาะ group นั้น
-            const tabContents = groups.map((g, gi) => {
-                const rd_all = groupData[gi];
-                const routeRows = routes.map(route => {
-                    const rd       = rd_all[route];
-                    const P        = rd.P; // CampaignRule.progress — กติกาเดียวกับการ์ด
-                    const color    = P.color;
-                    const dateCells = allDates.map(d => {
-                        const cnt = rd.byDate[d]?.size || 0;
-                        const bg  = cnt > 0 ? (cnt >= rd.tgtCount*0.1 ? '#d1fae5' : '#fef3c7') : '#f9fafb';
-                        const tc  = cnt > 0 ? (cnt >= rd.tgtCount*0.1 ? '#065f46' : '#92400e') : '#d1d5db';
-                        return `<td style="text-align:center;padding:5px 4px;font-size:11px;font-weight:700;color:${tc};background:${bg};border-radius:6px;">${cnt||'—'}</td>`;
-                    }).join('');
-                    return `<tr style="border-bottom:1px solid #f3f4f6;">
-                        <td style="padding:8px 10px;font-size:12px;font-weight:800;color:#374151;white-space:nowrap;">${route}</td>
-                        <td style="padding:8px 6px;text-align:center;">
-                            <span style="font-size:12px;font-weight:900;color:${color};">${P.pct === null ? '—' : P.pct + '%'}</span>
-                            <div style="font-size:10px;color:#9ca3af;">${rd.totalBought}${P.mode === 'none' ? ' ร้าน' : '/' + P.tgtCount}</div>
-                        </td>
-                        ${dateCells}
-                    </tr>`;
-                }).join('');
-                return `<div id="_ctab-content-${gi}" style="display:${gi===0?'block':'none'};">
-                    <div style="overflow-x:auto;max-height:55vh;">
-                        <table style="width:100%;border-collapse:separate;border-spacing:2px;">
-                            <thead><tr style="background:#f9fafb;position:sticky;top:0;z-index:2;">
-                                <th style="padding:8px 10px;text-align:left;font-size:11px;font-weight:700;color:#6b7280;">สาย</th>
-                                <th style="padding:8px 6px;text-align:center;font-size:11px;font-weight:700;color:#6b7280;white-space:nowrap;">รวม</th>
-                                ${dateHeadersHtml}
-                            </tr></thead>
-                            <tbody>${routeRows}</tbody>
-                        </table>
-                    </div>
-                    <div style="padding:8px 0 0;font-size:10px;color:#9ca3af;">
-                        💡 ตัวเลข = จำนวนร้านที่ซื้อ "${g.name}" วันนั้น · สีเขียว = ดี · สีเหลือง = น้อย
-                    </div>
-                </div>`;
-            }).join('');
+            const tabContents = groups.map((g, gi) =>
+                `<div id="_ctab-content-${gi}" style="display:${gi===0?'block':'none'};">${buildTable(groupData[gi], g.name)}</div>`).join('');
 
             // ── Daily tab: group selector + แสดงทีละ group ───────────────
             const dailyGroupBtns = groups.map((g, gi) =>
@@ -1771,56 +1795,15 @@ const Dashboard = {
                     style="padding:5px 12px;border-radius:16px;border:none;font-size:11px;font-weight:800;cursor:pointer;transition:all 0.15s;
                            background:${gi===0?'#ec4899':'#f3f4f6'};color:${gi===0?'#fff':'#6b7280'};">${g.name}</button>`
             ).join('');
-
-            const dailyGroupContents = groups.map((g, gi) => {
-                const rd_all = groupData[gi];
-                const rows2 = routes.map(route => {
-                    const rd      = rd_all[route];
-                    const P        = rd.P; // CampaignRule.progress — กติกาเดียวกับการ์ด
-                    const color    = P.color;
-                    const cells    = allDates.map(d => {
-                        const cnt = rd.byDate[d]?.size || 0;
-                        const bg  = cnt > 0 ? (cnt >= rd.tgtCount*0.1 ? '#d1fae5' : '#fef3c7') : '#f9fafb';
-                        const tc  = cnt > 0 ? (cnt >= rd.tgtCount*0.1 ? '#065f46' : '#92400e') : '#d1d5db';
-                        return `<td style="text-align:center;padding:5px 4px;font-size:11px;font-weight:700;color:${tc};background:${bg};border-radius:6px;">${cnt||'—'}</td>`;
-                    }).join('');
-                    return `<tr style="border-bottom:1px solid #f3f4f6;">
-                        <td style="padding:8px 10px;font-size:12px;font-weight:800;color:#374151;white-space:nowrap;position:sticky;left:0;background:#fff;z-index:1;">${route}</td>
-                        <td style="padding:8px 6px;text-align:center;">
-                            <span style="font-size:12px;font-weight:900;color:${color};">${P.pct === null ? '—' : P.pct + '%'}</span>
-                            <div style="font-size:10px;color:#9ca3af;">${rd.totalBought}${P.mode === 'none' ? ' ร้าน' : '/' + P.tgtCount}</div>
-                        </td>
-                        ${cells}
-                    </tr>`;
-                }).join('');
-                return `<div id="_daily-content-${gi}" style="display:${gi===0?'block':'none'};">
-                    <div style="overflow-x:auto;max-height:55vh;">
-                        <table style="width:100%;border-collapse:separate;border-spacing:2px;">
-                            <thead><tr style="background:#f9fafb;position:sticky;top:0;z-index:2;">
-                                <th style="padding:8px 10px;text-align:left;font-size:11px;font-weight:700;color:#6b7280;position:sticky;left:0;background:#f9fafb;z-index:3;">สาย</th>
-                                <th style="padding:8px 6px;text-align:center;font-size:11px;font-weight:700;color:#6b7280;white-space:nowrap;">รวม</th>
-                                ${dateHeadersHtml}
-                            </tr></thead>
-                            <tbody>${rows2}</tbody>
-                        </table>
-                    </div>
-                </div>`;
-            }).join('');
-
+            const dailyGroupContents = groups.map((g, gi) =>
+                `<div id="_daily-content-${gi}" style="display:${gi===0?'block':'none'};">${buildTable(groupData[gi], g.name)}</div>`).join('');
             const dailyTabContent = `<div id="_ctab-content-${dailyIdx}" style="display:none;">
-                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid #f3f4f6;">
-                    ${dailyGroupBtns}
-                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;position:sticky;left:0;">${dailyGroupBtns}</div>
                 ${dailyGroupContents}
-                <div style="padding:8px 0 0;font-size:10px;color:#9ca3af;">
-                    📅 ทุกสายพร้อมกัน แยกรายวัน — เลือก group ด้านบน · สีเขียว = ดี · สีเหลือง = น้อย
-                </div>
             </div>`;
 
-            document.getElementById('_camp-detail-body').innerHTML = `
-                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;">${tabsHtml}</div>
-                ${tabContents}
-                ${dailyTabContent}`;
+            document.getElementById('_camp-detail-tabs').innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap;">${tabsHtml}</div>`;
+            document.getElementById('_camp-detail-body').innerHTML = `${tabContents}${dailyTabContent}`;
 
         } catch(e) {
             console.warn('_openCampaignDetail:', e);
@@ -1839,6 +1822,23 @@ const Dashboard = {
             }
             if (content) content.style.display = i === gi ? 'block' : 'none';
         }
+    },
+
+    // ⤢ ขยายกล่องรายละเอียดแคมเปญเต็มจอ / ย่อกลับขนาดเดิม
+    _toggleCampaignMax: () => {
+        const box = document.getElementById('_camp-detail-box');
+        const ov  = document.getElementById('_camp-detail-overlay');
+        if (!box || !ov) return;
+        const isMax = box.dataset.max === '1';
+        if (isMax) {
+            Object.assign(box.style, { width: box.dataset.w || 'min(1100px,96vw)', height: box.dataset.h || 'min(760px,88vh)', borderRadius: '20px' });
+            ov.style.padding = '16px'; box.dataset.max = '0';
+        } else {
+            box.dataset.w = box.style.width; box.dataset.h = box.style.height;
+            Object.assign(box.style, { width: '100vw', height: '100vh', borderRadius: '0' });
+            ov.style.padding = '0'; box.dataset.max = '1';
+        }
+        const b = document.getElementById('_camp-detail-max'); if (b) b.textContent = isMax ? '⤢' : '🗗';
     },
 
     _switchDailyGroup: (gi, total) => {
