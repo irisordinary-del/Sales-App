@@ -713,6 +713,36 @@ const CampaignRule = {
             color: tone(pct, tgtPct), gapText: `${vs >= 0 ? '+' : ''}${vs}% vs target`, gapColor: vs >= 0 ? '#10b981' : '#ef4444',
         };
     },
+    // ยอดรวมหลายสาย (การ์ด Dashboard แอดมิน / สรุปหน้า SKU Distribution) — กติกาเดียวกับ progress() ข้างบน
+    //   items = [{ route, bought, total }]
+    //   เป้าจำนวนร้าน → % = ร้านที่ทำได้ ÷ ผลรวมเป้า นับเฉพาะสายที่มีเป้า (สายเป้า 0 เช่น C/รอจัดสาย ไม่นำมารวม)
+    //   เป้า % → แบบเดิม: % = ร้านที่ทำได้ ÷ ร้านทั้งหมด เทียบกับเป้ารวม (เป็น %)
+    progressSum: (c, items) => {
+        const tone = (p, t) => p >= t ? '#10b981' : p >= t * 0.8 ? '#f59e0b' : '#ef4444';
+        const per  = (items || []).map(it => ({ ...it, P: CampaignRule.progress(c, it.route, it.bought, it.total) }));
+        const withTgt = per.filter(x => x.P.mode !== 'none');
+        const bought  = withTgt.reduce((s, x) => s + x.bought, 0);
+        const tgt     = withTgt.reduce((s, x) => s + x.P.tgtCount, 0);
+        const total   = withTgt.reduce((s, x) => s + x.total, 0);
+        const reached = withTgt.filter(x => x.P.gapColor === '#10b981').length;
+        const base = { bought, total, routesWithTgt: withTgt.length, reached, noTgtBought: per.filter(x => x.P.mode === 'none').reduce((s, x) => s + x.bought, 0) };
+        if ((c.targetUnit || 'pct') === 'count') {
+            if (tgt <= 0) return { ...base, mode: 'none', tgtCount: 0, pct: null, bar: 0, color: '#9ca3af', gapText: 'ไม่มีเป้า', gapColor: '#9ca3af' };
+            const pct = Math.round(bought / tgt * 100), gap = bought - tgt;
+            return { ...base, mode: 'count', tgtCount: tgt, pct, bar: Math.min(pct, 100), color: tone(pct, 100),
+                gapText: gap >= 0 ? (gap ? `+${gap.toLocaleString()} ร้าน` : 'ถึงเป้า') : `ขาด ${(-gap).toLocaleString()} ร้าน`,
+                gapColor: gap >= 0 ? '#10b981' : '#ef4444' };
+        }
+        const pct = total > 0 ? Math.round(bought / total * 100) : 0;
+        const tgtPct = total > 0 ? Math.round(tgt / total * 100) : 0, vs = pct - tgtPct;
+        return { ...base, mode: 'pct', tgtPct, tgtCount: tgt, pct, bar: Math.min(pct, 100), color: tone(pct, tgtPct),
+            gapText: `${vs >= 0 ? '+' : ''}${vs}% vs target`, gapColor: vs >= 0 ? '#10b981' : '#ef4444' };
+    },
+    // แถบความคืบหน้า (HTML) ใช้ร่วมกันทุกหน้า — เส้นเป้าสีม่วงเฉพาะโหมด % (โหมดจำนวนร้าน เป้า = ปลายบาร์)
+    bar: (P, h = 8) => `<div style="position:relative;height:${h}px;background:#e5e7eb;border-radius:99px;overflow:visible;">
+            <div style="width:${P.bar}%;height:${h}px;background:${P.color};border-radius:99px;"></div>
+            ${P.mode === 'pct' ? `<div style="position:absolute;left:${Math.min(P.tgtPct, 100)}%;top:-3px;width:2px;height:${h + 6}px;background:#6366f1;border-radius:1px;" title="target ${P.tgtPct}%"></div>` : ''}
+        </div>`,
     // เดือนทั้งหมดของ campaign (startYM..endYM)
     months: (c) => {
         const out = [];

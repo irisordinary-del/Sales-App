@@ -1169,6 +1169,8 @@ const SkuDist = {
                         routeTargetRaw,      // ค่าดิบที่ตั้งไว้ (% หรือจำนวน)
                         targetCount,         // จำนวนร้านที่เป็น target
                         vsTarget,
+                        // ความคืบหน้าแบบเดียวกับการ์ดเซล/Sup/Dashboard (bottle-dist.js CampaignRule.progress)
+                        P: CampaignRule.progress(campaign, route, storeCoverageCount, totalStores),
                         vol: matchedRows.reduce((s, r) => s + (r.net || r.gross || 0), 0),
                     };
                 });
@@ -1237,13 +1239,10 @@ const SkuDist = {
         const targetUnit = SkuDist._activeCampaign.targetUnit || 'pct';
         const summaryHtml = groups.map(g => {
             const vals = routes.map(r => SkuDist._result[r]?.groups?.[g.id]);
-            // รวมจำนวนร้านจริงทั้งศูนย์
-            const totalStoreCnt  = vals.reduce((s,v) => s+(v?.storeCoverageCount||0), 0);
-            const totalStoreAll  = vals.reduce((s,v) => s+(v?.totalStores||0), 0);
-            const totalTargetCnt = vals.reduce((s,v) => s+(v?.targetCount||0), 0);
-            const overallPct     = totalStoreAll > 0 ? Math.round(totalStoreCnt/totalStoreAll*100) : 0;
-            const targetPct      = totalStoreAll > 0 ? Math.round(totalTargetCnt/totalStoreAll*100) : 0;
-            const aboveTarget    = vals.filter(v => (v?.vsTarget||0) >= 0).length;
+            // ยอดรวมทั้งศูนย์ — กติกาเดียวกับการ์ด Dashboard/เซล/Sup (CampaignRule.progressSum)
+            const S = CampaignRule.progressSum(SkuDist._activeCampaign,
+                routes.map(r => ({ route: r, bought: SkuDist._result[r]?.groups?.[g.id]?.storeCoverageCount || 0, total: SkuDist._result[r]?.totalStores || 0 })));
+            const aboveTarget    = S.reached;
             // SKU coverage รวม
             const avgSku   = vals.reduce((s,v) => s+(v?.skuCoveragePct||0),0) / (vals.length||1);
 
@@ -1252,13 +1251,14 @@ const SkuDist = {
                 <p class="text-xs font-bold text-gray-500 mb-3">🎯 ${g.name}</p>
                 <!-- ยอดรวมจริง -->
                 <div class="flex items-end gap-1.5 mb-1">
-                    <span class="text-3xl font-black leading-none ${SkuDist._coverageColor(overallPct)}">${overallPct}%</span>
-                    <span class="text-sm text-gray-400 mb-0.5">จาก target ${targetPct}%</span>
+                    <span class="text-3xl font-black leading-none" style="color:${S.color}">${S.pct === null ? '—' : S.pct + '%'}</span>
+                    <span class="text-sm font-bold mb-0.5" style="color:${S.gapColor}">${S.gapText}</span>
                 </div>
+                <div class="mb-2">${CampaignRule.bar(S)}</div>
                 <p class="text-xs text-gray-500 mb-3">
-                    <span class="font-black text-gray-800">${totalStoreCnt.toLocaleString()}</span> /
-                    ${totalStoreAll.toLocaleString()} ร้าน
-                    <span class="text-gray-400">(target ${totalTargetCnt.toLocaleString()} ร้าน)</span>
+                    <span class="font-black text-gray-800">${S.bought.toLocaleString()}</span>${S.mode === 'none' ? ' ร้าน' : ` / ${S.tgtCount.toLocaleString()} ร้าน (target)`}
+                    ${S.mode === 'pct' ? `<span class="text-gray-400">· target ${S.tgtPct}% ของ ${S.total.toLocaleString()} ร้าน</span>` : ''}
+                    ${S.noTgtBought ? `<br><span class="text-gray-400">+ สายที่ไม่มีเป้า ${S.noTgtBought.toLocaleString()} ร้าน (ไม่นับรวม)</span>` : ''}
                 </p>
                 <!-- SKU coverage -->
                 <div class="flex items-center gap-2 pt-2 border-t border-gray-100">
@@ -1268,7 +1268,7 @@ const SkuDist = {
                 <!-- สายถึง/ไม่ถึง target -->
                 <div class="flex gap-3 text-xs mt-2">
                     <span class="text-emerald-600 font-bold">✓ ${aboveTarget} สายถึง target</span>
-                    <span class="text-red-500 font-bold">✗ ${routes.length - aboveTarget} สายไม่ถึง</span>
+                    <span class="text-red-500 font-bold">✗ ${S.routesWithTgt - aboveTarget} สายไม่ถึง</span>
                 </div>
             </div>`;
         }).join('');
@@ -1296,24 +1296,20 @@ const SkuDist = {
             const rd = SkuDist._result[route];
             const rowCells = groups.map(g => {
                 const gd       = rd.groups?.[g.id] || {};
-                const sp       = gd.storeCoveragePct || 0;
                 const kp       = gd.skuCoveragePct   || 0;
-                const tgt      = gd.routeTarget ?? 80;
-                const tgtCount = gd.targetCount ?? Math.round(tgt/100 * rd.totalStores);
-                const vs       = gd.vsTarget ?? (sp - tgt);
-                const vsColor  = vs >= 0 ? 'text-emerald-600' : 'text-red-500';
-                const vsPrefix = vs >= 0 ? '+' : '';
+                // ความคืบหน้าแบบเดียวกับการ์ดเซล/Sup/Dashboard
+                const P        = gd.P || CampaignRule.progress(SkuDist._activeCampaign, route, gd.storeCoverageCount || 0, rd.totalStores);
                 return `
                 <td class="px-2 py-2.5 text-center">
                     <div class="flex flex-col items-center gap-0.5">
-                        <span class="text-sm font-black ${SkuDist._coverageColor(sp)}">${sp}%</span>
-                        <span class="text-[10px] text-gray-800 font-bold">${gd.storeCoverageCount||0}<span class="text-gray-400 font-normal">/${tgtCount} ร้าน</span></span>
-                        ${SkuDist._miniBar(sp, tgt)}
+                        <span class="text-sm font-black" style="color:${P.color}">${P.pct === null ? '—' : P.pct + '%'}</span>
+                        <span class="text-[10px] text-gray-800 font-bold">${gd.storeCoverageCount||0}<span class="text-gray-400 font-normal">${P.mode === 'none' ? ' ร้าน' : '/' + P.tgtCount + ' ร้าน'}</span></span>
+                        <div style="width:64px;">${CampaignRule.bar(P, 4)}</div>
                     </div>
                 </td>
                 <td class="px-2 py-2.5 text-center">
-                    <span class="text-sm font-black ${vsColor}">${vsPrefix}${Math.round(vs)}%</span>
-                    <p class="text-[10px] text-gray-400">tgt ${tgt}%</p>
+                    <span class="text-sm font-black" style="color:${P.gapColor}">${P.mode === 'pct' ? P.gapText.replace(' vs target', '') : P.gapText}</span>
+                    <p class="text-[10px] text-gray-400">${P.mode === 'pct' ? `tgt ${P.tgtPct}%` : P.mode === 'count' ? `${gd.storeCoveragePct || 0}% ของร้านทั้งสาย` : ''}</p>
                 </td>
                 <td class="px-2 py-2.5 text-center">
                     <div class="flex flex-col items-center gap-0.5">
@@ -1324,7 +1320,7 @@ const SkuDist = {
                 </td>`;
             }).join('');
 
-            const anyBelowTarget = groups.some(g => (rd.groups?.[g.id]?.vsTarget ?? 0) < 0);
+            const anyBelowTarget = groups.some(g => rd.groups?.[g.id]?.P?.gapColor === '#ef4444');
             return `
             <tr class="border-b border-gray-100 hover:bg-gray-50 transition ${anyBelowTarget ? 'bg-red-50/20' : ''}">
                 <td class="px-3 py-2.5 font-bold text-xs text-indigo-700 sticky left-0 bg-white">${route}</td>
@@ -1497,6 +1493,9 @@ const SkuDist = {
                 row[`${g.name} — store coverage (%)`]       = gd.storeCoveragePct  || 0;
                 row[`${g.name} — target (%)`]               = tgt;
                 row[`${g.name} — vs target (%)`]            = Math.round(vs * 10) / 10;
+                const P = gd.P || CampaignRule.progress(campaign, route, gd.storeCoverageCount || 0, rd.totalStores);
+                row[`${g.name} — เป้า (ร้าน)`]              = P.tgtCount;
+                row[`${g.name} — % ของเป้า`]                = P.mode === 'count' ? P.pct : '';
                 row[`${g.name} — ร้านที่กระจาย (ร้าน)`]     = gd.storeCoverageCount || 0;
                 row[`${g.name} — ร้านที่ยังไม่กระจาย`]       = (gd.storesNotBought || []).join(', ');
                 row[`${g.name} — SKU coverage (%)`]         = gd.skuCoveragePct    || 0;
