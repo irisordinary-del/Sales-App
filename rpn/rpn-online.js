@@ -154,10 +154,32 @@
         if (typeof App === 'undefined' || typeof App._loadPlan !== 'function') return setTimeout(wrapLoad, 300);
         if (App._loadPlan._rpnWrapped) return;
         const orig = App._loadPlan;
-        App._loadPlan = async function () {
+        // ✅ (2026-12-07) เปิดหน้าวางแผนที่ "เดือนปัจจุบัน" — RPN เปิดตาม centerDoc.currentPlanYM ซึ่งไม่มีใครอัปเดตแล้ว
+        // (402 ค้างที่ 2026_09 → เปิดมาเป็น ก.ย. ทุกครั้ง) เฉพาะการโหลดครั้งแรกที่มาจากค่าเริ่มต้นนั้นเท่านั้น
+        // กติกาเดียวกับแอปเซล: เดือนนี้ถ้ามีแผน ไม่งั้นแผนล่าสุดที่ไม่เกินเดือนนี้ ไม่งั้นแผนแรกที่มี
+        // ไม่ได้เขียน currentPlanYM กลับ — แค่เลือกเดือนที่เปิดดู
+        let firstLoad = true;
+        const pickOpenYM = (fallback) => {
+            const list = ((State.db && State.db.planList) || []).slice().sort();
+            if (!list.length) return fallback;
+            const now = new Date();
+            const today = `${now.getFullYear()}_${String(now.getMonth() + 1).padStart(2, '0')}`;
+            if (list.includes(today)) return today;
+            const past = list.filter(ym => ym <= today);
+            return past.length ? past[past.length - 1] : list[0];
+        };
+        App._loadPlan = async function (ym, ...rest) {
+            if (firstLoad) {
+                firstLoad = false;
+                const want = pickOpenYM(ym);
+                if (want && want !== ym && ym === (State.db && State.db.currentPlanYM)) {
+                    App._currentPlanYM = want;
+                    ym = want;
+                }
+            }
             try { bridge.flushSaves && bridge.flushSaves(); } catch (e) {}   // §11: ส่งงานบันทึกที่รออยู่ของเดือนเดิมก่อนล้าง State
             cal.loading++; cal.gen++;
-            try { return await orig.apply(this, arguments); }
+            try { return await orig.call(this, ym, ...rest); }
             finally { cal.loading--; cal.gen++; cal.done = {}; }
         };
         App._loadPlan._rpnWrapped = true;
