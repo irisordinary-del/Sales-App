@@ -929,13 +929,25 @@ const SalesDashboard = {
             // โหลด rows ทุกเดือนใน campaign range — parallel
             let allRows = await CampaignRule.rangeRows(campaign, loadMonthRows);
 
-            const groupBars = groups.map(g => {
+            const groupBars = groups.map((g, gi) => {
                 const kws = (g.keywords || []).map(k => k.toLowerCase());
                 // ช่วงวันที่ + ขวดขั้นต่ำ (CampaignRule ใน bottle-dist.js)
                 const matched = CampaignRule.filter(campaign, g, allRows);
                 const bought      = new Set(matched.map(r => String(r.custCode)));
                 const boughtCount = bought.size;
                 const P           = CampaignRule.progress(campaign, route, boughtCount, totalStores);
+                // เก็บไว้ให้หน้า "รายตลาด" (แตะการ์ด) — ร้านที่กระจายได้ / ร้านในแผน แยกตามตลาด
+                const dKey = `${campaign.id || campaign.name}|${g.id || gi}`;
+                // วันที่ซื้อ (KPI Date) ของแต่ละร้าน — โชว์ในหน้ารายตลาด เพราะเลข D เป็นของแผนเดือนที่เปิด
+                // ซึ่งอาจไม่ใช่เลข D ตอนที่ร้านซื้อจริง (402V09: ตลาด D08 ธ.ค. = D11 พ.ย. ซื้อ 12 พ.ย.)
+                const buyDates = {};
+                matched.forEach(r => {
+                    const iso = BottleDist.parseKpi(r.kpiDate);
+                    if (iso) (buyDates[String(r.custCode)] = buyDates[String(r.custCode)] || new Set()).add(iso);
+                });
+                SalesDashboard._campDetail[dKey] = {
+                    title: `${campaign.name} · ${g.name}`, period: CampaignRule.periodLabel(campaign), route, bought, buyDates,
+                };
 
                 // SKU coverage
                 const targetSkus = new Set(prodOptions
@@ -948,9 +960,10 @@ const SalesDashboard = {
                     : (soldSkus.size > 0 ? 100 : 0);
 
                 return `
-                <div style="margin-bottom:14px;">
+                <div onclick="SalesDashboard.openCampaignMarkets(${JSON.stringify(dKey).replace(/"/g, '&quot;')})" role="button"
+                     style="margin-bottom:14px;cursor:pointer;-webkit-tap-highlight-color:rgba(236,72,153,0.15);">
                     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
-                        <span style="font-size:12px;font-weight:700;color:#374151;">${g.name}</span>
+                        <span style="font-size:12px;font-weight:700;color:#374151;">${g.name} <span style="font-size:10px;font-weight:700;color:#ec4899;">· ดูรายตลาด ›</span></span>
                         <span style="font-size:14px;font-weight:900;color:${P.color};">${P.pct === null ? '—' : P.pct + '%'}</span>
                     </div>
                     <div style="position:relative;height:10px;background:#e5e7eb;border-radius:99px;overflow:visible;margin-bottom:5px;">
@@ -984,6 +997,91 @@ const SalesDashboard = {
         el.innerHTML = cardsHtml.join('');
     },
 
+    // ─── การ์ดแคมเปญ → รายตลาด: ร้านที่กระจายได้ / ร้านในแผน (2026-12-07) ─────────
+    // ตลาด = marketName ของร้านในแผนเดือนที่เปิดอยู่ (State.allStores, ไม่รวมรอจัดสาย/ร้านปิด)
+    // ร้านที่ซื้อแต่ไม่อยู่ในแผนสาย (ขายตาม Salesman Code) แสดงแยกท้ายรายการ
+    _campDetail: {},
+    openCampaignMarkets: (key) => {
+        const D = SalesDashboard._campDetail[key];
+        if (!D) return;
+        const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        const stores = (typeof State !== 'undefined' && State.allStores) || [];
+        const dayNum = s => {
+            const m = String(s.marketName || '').match(/\bD(\d{1,2})\b/i) || String((s.days || [])[0] || '').match(/(\d+)/);
+            return m ? +m[1] : 999;
+        };
+        const mName = s => {
+            const raw = String(s.marketName || '').trim();
+            if (!raw) return 'ไม่มีชื่อตลาด';
+            return (typeof trimMarketName === 'function' ? trimMarketName(raw) : raw) || raw;
+        };
+        const groups = new Map();
+        const inPlan = new Set();
+        stores.forEach(s => {
+            const id = String(s.id); inPlan.add(id);
+            const d = dayNum(s), name = mName(s), k = `${d}|${name}`;
+            if (!groups.has(k)) groups.set(k, { d, name, list: [] });
+            groups.get(k).list.push({ id, name: s.name || id, ok: D.bought.has(id) });
+        });
+        const rows = [...groups.values()].sort((a, b) => a.d - b.d || a.name.localeCompare(b.name, 'th'));
+        const outside = [...D.bought].filter(id => !inPlan.has(id)).length;
+        const totOk = rows.reduce((n, g) => n + g.list.filter(x => x.ok).length, 0);
+        const totAll = rows.reduce((n, g) => n + g.list.length, 0);
+        const tone = p => p >= 80 ? '#10b981' : p >= 50 ? '#f59e0b' : '#ef4444';
+
+        const rowHtml = rows.map((g, i) => {
+            const ok = g.list.filter(x => x.ok).length, all = g.list.length;
+            const pct = all ? Math.round(ok / all * 100) : 0;
+            const notYet = g.list.filter(x => !x.ok);
+            // วันที่ร้านในตลาดนี้ซื้อ (นับร้าน) — เรียงวันที่ ไม่เกิน 3 วันที่มีร้านมากสุด
+            const dc = {};
+            g.list.forEach(x => { if (x.ok) (D.buyDates?.[x.id] || []).forEach(iso => { dc[iso] = (dc[iso] || 0) + 1; }); });
+            const topDates = Object.entries(dc).sort((a, b) => b[1] - a[1]).slice(0, 3).sort((a, b) => a[0].localeCompare(b[0]))
+                .map(([iso, n]) => `${+iso.slice(8, 10)}/${+iso.slice(5, 7)} (${n})`).join(' · ');
+            return `<div style="border-bottom:1px solid #f3f4f6;padding:10px 2px;">
+                <div onclick="const n=document.getElementById('_cm-l-${i}');n.style.display=n.style.display==='none'?'block':'none'" style="cursor:pointer;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                        <span style="font-size:12px;font-weight:800;color:#111827;min-width:0;">
+                            ${g.d < 999 ? `<span style="color:#6366f1;">D${String(g.d).padStart(2, '0')}</span> ` : ''}${esc(g.name)}
+                        </span>
+                        <span style="font-size:12px;font-weight:900;color:${tone(pct)};white-space:nowrap;">${ok}<span style="color:#9ca3af;font-weight:600;">/${all}</span> · ${pct}%</span>
+                    </div>
+                    <div style="height:6px;background:#e5e7eb;border-radius:99px;margin-top:5px;overflow:hidden;">
+                        <div style="width:${pct}%;height:6px;background:${tone(pct)};border-radius:99px;"></div>
+                    </div>
+                    ${topDates ? `<div style="font-size:10px;color:#6b7280;margin-top:3px;">ซื้อวันที่ ${topDates}</div>` : ''}
+                </div>
+                <div id="_cm-l-${i}" style="display:none;margin-top:6px;font-size:11px;color:#374151;">
+                    ${notYet.length ? `<div style="font-weight:800;color:#ef4444;margin-bottom:2px;">ยังไม่กระจาย ${notYet.length} ร้าน</div>
+                        ${notYet.map(x => `<div style="padding:2px 0;">✗ ${esc(x.name)} <span style="color:#9ca3af;">${esc(x.id)}</span></div>`).join('')}`
+                        : '<div style="color:#10b981;font-weight:800;">✓ กระจายครบทุกร้าน</div>'}
+                </div>
+            </div>`;
+        }).join('');
+
+        document.getElementById('_camp-mkt-overlay')?.remove();
+        const ov = document.createElement('div');
+        ov.id = '_camp-mkt-overlay';
+        ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.5);z-index:9990;display:flex;align-items:flex-end;justify-content:center;';
+        ov.onclick = e => { if (e.target === ov) ov.remove(); };
+        ov.innerHTML = `<div style="background:#fff;width:100%;max-width:560px;max-height:88vh;border-radius:18px 18px 0 0;display:flex;flex-direction:column;font-family:Prompt,sans-serif;">
+            <div style="padding:14px 16px 10px;border-bottom:1px solid #f3f4f6;display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+                <div>
+                    <div style="font-size:14px;font-weight:900;color:#111827;">🎯 ${esc(D.title)} — รายตลาด</div>
+                    <div style="font-size:10px;color:#9ca3af;margin-top:2px;">${esc(D.route)} · ${esc(D.period)} · กระจายได้ / ร้านในแผน · แตะตลาดเพื่อดูร้านที่ยังไม่กระจาย<br>เลข D / ชื่อตลาด ตามแผนเดือนที่เปิดอยู่ — "ซื้อวันที่" คือวันที่ร้านซื้อจริง (ช่วงแคมเปญอาจเป็นเลข D อื่นของเดือนก่อน)</div>
+                </div>
+                <button onclick="document.getElementById('_camp-mkt-overlay').remove()" style="width:30px;height:30px;flex-shrink:0;border-radius:50%;border:1px solid #e5e7eb;background:#fff;font-size:15px;color:#6b7280;">✕</button>
+            </div>
+            <div style="padding:8px 16px;background:#fdf2f8;font-size:12px;font-weight:800;color:#111827;display:flex;justify-content:space-between;">
+                <span>รวม ${rows.length} ตลาด</span><span>${totOk}<span style="color:#9ca3af;font-weight:600;">/${totAll}</span> ร้าน</span>
+            </div>
+            <div style="padding:0 16px 16px;overflow-y:auto;flex:1;">
+                ${rows.length ? rowHtml : '<div style="padding:24px;text-align:center;color:#9ca3af;font-size:12px;">ไม่มีร้านในแผนเดือนนี้</div>'}
+                ${outside ? `<div style="padding:10px 2px;font-size:11px;color:#6b7280;">+ ร้านที่ซื้อแต่ไม่อยู่ในแผนสายเดือนนี้ ${outside} ร้าน (นับรวมในการ์ดแล้ว)</div>` : ''}
+            </div>
+        </div>`;
+        document.body.appendChild(ov);
+    },
 
 };
 
