@@ -165,6 +165,9 @@ const ErrorMsg = {
     translate: (e) => {
         if (!e) return 'เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุ';
         if (e.code && ErrorMsg._map[e.code]) return ErrorMsg._map[e.code];
+        // ข้อความไทยที่โค้ดเรา throw เอง (เช่น 'Username "401" มีอยู่แล้ว', 'กรุณากรอก Password') = บอกสาเหตุจริง → แสดงตรง ๆ
+        // (เดิมถูกกลืนเป็นข้อความกลาง ๆ ด้านล่าง ผู้ใช้เลยไม่รู้ว่าผิดตรงไหน — users.html เพิ่ม user ซ้ำ, 2026-12-02)
+        if (!e.code && typeof e.message === 'string' && /[฀-๿]/.test(e.message)) return e.message;
         // ไม่รู้จัก code นี้ — ไม่โชว์ raw message ภาษาอังกฤษให้ user งง
         // แต่ log เก็บไว้ให้ dev เช็คทีหลังได้จาก console
         console.warn('[ErrorMsg] ไม่รู้จัก error code:', e.code, '| message เดิม:', e.message);

@@ -1540,35 +1540,17 @@ const Dashboard = {
                     const groupSummaries = groups.map(g => {
                         // ช่วงวันที่ + ขวดขั้นต่ำ (CampaignRule ใน bottle-dist.js)
                         const gRows = CampaignRule.filter(campaign, g, allRows);
-                        let totalStoreAll = 0, totalBought = 0, totalTarget = 0;
-
-                        routes.forEach(route => {
+                        const items = routes.map(route => {
                             const allStores = (State.db.routes?.[route] || []).map(s => String(s.id));
                             const storeSet  = new Set(allStores);
-                            totalStoreAll  += allStores.length;
-
-                            const rawTgt = rawTargets[route] ?? null;
-                            const tgtPct = rawTgt !== null
-                                ? (targetUnit === 'count'
-                                    ? (allStores.length > 0 ? rawTgt/allStores.length*100 : 0)
-                                    : rawTgt)
-                                : defaultTarget;
-                            totalTarget += Math.round(tgtPct/100 * allStores.length);
-
                             const matched = gRows.filter(r =>
                                 r._route === route &&
                                 storeSet.has(String(r.custCode||''))
                             );
-                            totalBought += new Set(matched.map(r => String(r.custCode))).size;
+                            return { route, total: allStores.length, bought: new Set(matched.map(r => String(r.custCode))).size };
                         });
-
-                        const pct   = totalStoreAll > 0 ? Math.round(totalBought/totalStoreAll*100) : 0;
-                        const tgtPct2 = totalStoreAll > 0 ? Math.round(totalTarget/totalStoreAll*100) : 0;
-                        const vs    = pct - tgtPct2;
-                        const color = pct >= tgtPct2 ? '#10b981' : pct >= tgtPct2*0.8 ? '#f59e0b' : '#ef4444';
-                        return { name: g.name, pct, tgtPct: tgtPct2, vs, color,
-                            barW: Math.min(pct,100), tgtW: Math.min(tgtPct2,100),
-                            totalBought, totalTarget, totalStoreAll };
+                        // กติกาเดียวกับการ์ดเซล/Sup (CampaignRule.progressSum ใน bottle-dist.js)
+                        return { name: g.name, P: CampaignRule.progressSum(campaign, items) };
                     });
 
                     const startLbl = DateUtil ? DateUtil.ymToThaiShort(campaign.startYM) : campaign.startYM;
@@ -1589,16 +1571,14 @@ const Dashboard = {
                             <div>
                                 <div class="flex items-center justify-between mb-1.5">
                                     <span class="text-xs font-bold text-gray-600">${gs.name}</span>
-                                    <span class="text-xs font-black" style="color:${gs.color}">${gs.pct}%</span>
+                                    <span class="text-xs font-black" style="color:${gs.P.color}">${gs.P.pct === null ? '—' : gs.P.pct + '%'}</span>
                                 </div>
-                                <div style="position:relative;height:8px;background:#e5e7eb;border-radius:99px;overflow:visible;margin-bottom:6px;">
-                                    <div style="width:${gs.barW}%;height:8px;background:${gs.color};border-radius:99px;"></div>
-                                    <div style="position:absolute;left:${gs.tgtW}%;top:-3px;width:2px;height:14px;background:#6366f1;border-radius:1px;" title="target ${gs.tgtPct}%"></div>
-                                </div>
+                                <div style="margin-bottom:6px;">${CampaignRule.bar(gs.P)}</div>
                                 <div class="flex justify-between text-[10px] text-gray-500">
-                                    <span class="font-bold text-gray-800">${gs.totalBought.toLocaleString()}<span class="font-normal text-gray-400">/${gs.totalTarget.toLocaleString()} ร้าน (target)</span></span>
-                                    <span class="${gs.vs >= 0 ? 'text-emerald-600' : 'text-red-500'} font-bold">${gs.vs >= 0 ? '+' : ''}${gs.vs}% vs target</span>
+                                    <span class="font-bold text-gray-800">${gs.P.bought.toLocaleString()}${gs.P.mode === 'none' ? '<span class="font-normal text-gray-400"> ร้าน</span>' : `<span class="font-normal text-gray-400">/${gs.P.tgtCount.toLocaleString()} ร้าน (target)</span>`}</span>
+                                    <span class="font-bold" style="color:${gs.P.gapColor}">${gs.P.gapText}</span>
                                 </div>
+                                ${gs.P.noTgtBought ? `<div class="text-[10px] text-gray-400 mt-0.5">+ สายที่ไม่มีเป้า ${gs.P.noTgtBought.toLocaleString()} ร้าน (ไม่นับรวม)</div>` : ''}
                             </div>`).join('')}
                         </div>
                     </div>`;
@@ -1715,10 +1695,12 @@ const Dashboard = {
                     const byDate = {};
                     allDates.forEach(d => { byDate[d] = new Set(); });
                     matched.forEach(r => { if (r.kpiDate && byDate[r.kpiDate]) byDate[r.kpiDate].add(String(r.custCode)); });
+                    const totalBought = new Set(matched.map(r => String(r.custCode))).size;
                     byRoute[route] = {
                         byDate, tgtCount, tgtPct,
                         total:       stores.length,
-                        totalBought: new Set(matched.map(r => String(r.custCode))).size,
+                        totalBought,
+                        P: CampaignRule.progress(campaign, route, totalBought, stores.length),
                     };
                 });
                 return byRoute;
@@ -1749,8 +1731,8 @@ const Dashboard = {
                 const rd_all = groupData[gi];
                 const routeRows = routes.map(route => {
                     const rd       = rd_all[route];
-                    const totalPct = rd.total > 0 ? Math.round(rd.totalBought/rd.total*100) : 0;
-                    const color    = totalPct >= rd.tgtPct ? '#10b981' : totalPct >= rd.tgtPct*0.8 ? '#f59e0b' : '#ef4444';
+                    const P        = rd.P; // CampaignRule.progress — กติกาเดียวกับการ์ด
+                    const color    = P.color;
                     const dateCells = allDates.map(d => {
                         const cnt = rd.byDate[d]?.size || 0;
                         const bg  = cnt > 0 ? (cnt >= rd.tgtCount*0.1 ? '#d1fae5' : '#fef3c7') : '#f9fafb';
@@ -1760,8 +1742,8 @@ const Dashboard = {
                     return `<tr style="border-bottom:1px solid #f3f4f6;">
                         <td style="padding:8px 10px;font-size:12px;font-weight:800;color:#374151;white-space:nowrap;">${route}</td>
                         <td style="padding:8px 6px;text-align:center;">
-                            <span style="font-size:12px;font-weight:900;color:${color};">${totalPct}%</span>
-                            <div style="font-size:10px;color:#9ca3af;">${rd.totalBought}/${rd.total}</div>
+                            <span style="font-size:12px;font-weight:900;color:${color};">${P.pct === null ? '—' : P.pct + '%'}</span>
+                            <div style="font-size:10px;color:#9ca3af;">${rd.totalBought}${P.mode === 'none' ? ' ร้าน' : '/' + P.tgtCount}</div>
                         </td>
                         ${dateCells}
                     </tr>`;
@@ -1794,8 +1776,8 @@ const Dashboard = {
                 const rd_all = groupData[gi];
                 const rows2 = routes.map(route => {
                     const rd      = rd_all[route];
-                    const totalPct = rd.total > 0 ? Math.round(rd.totalBought/rd.total*100) : 0;
-                    const color    = totalPct >= rd.tgtPct ? '#10b981' : totalPct >= rd.tgtPct*0.8 ? '#f59e0b' : '#ef4444';
+                    const P        = rd.P; // CampaignRule.progress — กติกาเดียวกับการ์ด
+                    const color    = P.color;
                     const cells    = allDates.map(d => {
                         const cnt = rd.byDate[d]?.size || 0;
                         const bg  = cnt > 0 ? (cnt >= rd.tgtCount*0.1 ? '#d1fae5' : '#fef3c7') : '#f9fafb';
@@ -1805,8 +1787,8 @@ const Dashboard = {
                     return `<tr style="border-bottom:1px solid #f3f4f6;">
                         <td style="padding:8px 10px;font-size:12px;font-weight:800;color:#374151;white-space:nowrap;position:sticky;left:0;background:#fff;z-index:1;">${route}</td>
                         <td style="padding:8px 6px;text-align:center;">
-                            <span style="font-size:12px;font-weight:900;color:${color};">${totalPct}%</span>
-                            <div style="font-size:10px;color:#9ca3af;">${rd.totalBought}/${rd.total}</div>
+                            <span style="font-size:12px;font-weight:900;color:${color};">${P.pct === null ? '—' : P.pct + '%'}</span>
+                            <div style="font-size:10px;color:#9ca3af;">${rd.totalBought}${P.mode === 'none' ? ' ร้าน' : '/' + P.tgtCount}</div>
                         </td>
                         ${cells}
                     </tr>`;
