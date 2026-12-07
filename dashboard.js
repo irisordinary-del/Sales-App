@@ -1542,11 +1542,8 @@ const Dashboard = {
                         const gRows = CampaignRule.filter(campaign, g, allRows);
                         const items = routes.map(route => {
                             const allStores = (State.db.routes?.[route] || []).map(s => String(s.id));
-                            const storeSet  = new Set(allStores);
-                            const matched = gRows.filter(r =>
-                                r._route === route &&
-                                storeSet.has(String(r.custCode||''))
-                            );
+                            // นับตาม Salesman Code ของแถวขาย — เหมือนการ์ดเซล/Sup
+                            const matched = gRows.filter(r => CampaignRule.routeOf(r) === route);
                             return { route, total: allStores.length, bought: new Set(matched.map(r => String(r.custCode))).size };
                         });
                         // กติกาเดียวกับการ์ดเซล/Sup (CampaignRule.progressSum ใน bottle-dist.js)
@@ -1623,8 +1620,8 @@ const Dashboard = {
         box.innerHTML = `<div style="padding:14px 20px;border-bottom:1px solid #f3f4f6;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-shrink:0;">
             <span style="font-size:15px;font-weight:900;color:#111827;">⏳ กำลังโหลด...</span>
             ${ctrlHtml}
-        </div><div id="_camp-detail-tabs" style="padding:12px 20px 0;flex-shrink:0;"></div>
-        <div id="_camp-detail-body" style="padding:12px 20px 16px;flex:1;min-height:0;overflow:auto;"><div style="text-align:center;padding:40px;color:#9ca3af;font-size:13px;">⏳ กำลังคำนวณ...</div></div>`;
+        </div><div id="_camp-detail-tabs" style="padding:12px 20px 10px;flex-shrink:0;"></div>
+        <div id="_camp-detail-body" style="padding:0 20px 16px;flex:1;min-height:0;overflow:auto;"><div style="text-align:center;padding:40px;color:#9ca3af;font-size:13px;">⏳ กำลังคำนวณ...</div></div>`;
         overlay.appendChild(box);
 
         try {
@@ -1701,18 +1698,19 @@ const Dashboard = {
                         ? (targetUnit === 'count' ? (stores.length > 0 ? rawTgt/stores.length*100 : 0) : rawTgt)
                         : defaultTarget;
                     const tgtCount = Math.round(tgtPct / 100 * stores.length);
-                    const matched  = gRows.filter(r =>
-                        r._route === route && storeSet.has(String(r.custCode||''))
-                    );
+                    // นับตาม Salesman Code ของแถวขาย — เหมือนการ์ดเซล/Sup (CampaignRule.routeOf)
+                    const matched  = gRows.filter(r => CampaignRule.routeOf(r) === route);
                     const byDate = {};
                     allDates.forEach(d => { byDate[d] = new Set(); });
                     matched.forEach(r => { if (r.kpiDate && byDate[r.kpiDate]) byDate[r.kpiDate].add(String(r.custCode)); });
                     const totalBought = new Set(matched.map(r => String(r.custCode))).size;
+                    const P = CampaignRule.progress(campaign, route, totalBought, stores.length);
                     byRoute[route] = {
-                        byDate, tgtCount, tgtPct,
+                        byDate, tgtPct,
+                        tgtCount:    P.tgtCount || tgtCount, // ใช้ระบายสีช่องรายวัน (≥10% ของเป้า = เขียว)
                         total:       stores.length,
                         totalBought,
-                        P: CampaignRule.progress(campaign, route, totalBought, stores.length),
+                        P,
                     };
                 });
                 return byRoute;
@@ -1726,11 +1724,11 @@ const Dashboard = {
                 const lbl = dt ? `${dt.getDate()}/${dt.getMonth()+1}` : String(d).slice(0, 5);
                 const wd  = dt ? WD[dt.getDay()] : '';
                 const red = dt && dt.getDay() === 0;
-                return `<th title="${d}" style="padding:6px 4px;min-width:34px;font-size:10px;font-weight:700;color:${red ? '#ef4444' : '#6b7280'};text-align:center;white-space:nowrap;background:#f9fafb;position:sticky;top:0;z-index:2;">${lbl}<div style="font-size:9px;font-weight:500;">${wd}</div></th>`;
+                return `<th title="${d}" style="padding:6px 4px;min-width:34px;font-size:10px;font-weight:700;color:${red ? '#ef4444' : '#6b7280'};text-align:center;white-space:nowrap;background:#f9fafb;position:sticky;top:0;z-index:2;box-shadow:0 0 0 2px #fff;">${lbl}<div style="font-size:9px;font-weight:500;">${wd}</div></th>`;
             }).join('');
 
             // ตาราง สาย × วัน — คอลัมน์ "สาย" + "รวม" ติดซ้าย, หัววันที่ติดบน (เลื่อนในกล่อง _camp-detail-body)
-            const stickL = (left, bg, z) => `position:sticky;left:${left}px;background:${bg};z-index:${z};`;
+            const stickL = (left, bg, z) => `position:sticky;left:${left}px;background:${bg};z-index:${z};box-shadow:0 0 0 2px #fff;`;
             const buildTable = (rd_all, gName) => {
                 const dayTot = {};
                 const rowsHtml = routes.map(route => {
@@ -1745,7 +1743,7 @@ const Dashboard = {
                     }).join('');
                     return `<tr>
                         <td style="padding:8px 10px;min-width:64px;font-size:12px;font-weight:800;color:#374151;white-space:nowrap;${stickL(0,'#fff',1)}">${route}</td>
-                        <td style="padding:8px 6px;min-width:62px;text-align:center;${stickL(86,'#fff',1)}box-shadow:2px 0 0 #e5e7eb;">
+                        <td style="padding:8px 6px;min-width:62px;text-align:center;${stickL(86,'#fff',1)}border-right:2px solid #e5e7eb;">
                             <span style="font-size:12px;font-weight:900;color:${P.color};">${P.pct === null ? '—' : P.pct + '%'}</span>
                             <div style="font-size:10px;color:#9ca3af;white-space:nowrap;">${rd.totalBought}${P.mode === 'none' ? ' ร้าน' : '/' + P.tgtCount}</div>
                         </td>
@@ -1755,10 +1753,10 @@ const Dashboard = {
                 const allBought = routes.reduce((s, r) => s + (rd_all[r]?.totalBought || 0), 0);
                 const totRow = `<tr>
                     <td style="padding:8px 10px;font-size:11px;font-weight:900;color:#111827;white-space:nowrap;${stickL(0,'#eef2ff',1)}">รวมทุกสาย</td>
-                    <td style="padding:8px 6px;text-align:center;font-size:11px;font-weight:900;color:#4338ca;${stickL(86,'#eef2ff',1)}box-shadow:2px 0 0 #e5e7eb;">${allBought.toLocaleString()}</td>
+                    <td style="padding:8px 6px;text-align:center;font-size:11px;font-weight:900;color:#4338ca;${stickL(86,'#eef2ff',1)}border-right:2px solid #e5e7eb;">${allBought.toLocaleString()}</td>
                     ${allDates.map(d => `<td style="text-align:center;padding:5px 4px;font-size:11px;font-weight:900;color:#4338ca;background:#eef2ff;border-radius:6px;">${dayTot[d] || '—'}</td>`).join('')}
                 </tr>`;
-                return `<table style="border-collapse:separate;border-spacing:2px;">
+                return `<table style="border-collapse:separate;border-spacing:2px;min-width:100%;">
                         <thead><tr>
                             <th style="padding:8px 10px;min-width:64px;text-align:left;font-size:11px;font-weight:700;color:#6b7280;top:0;${stickL(0,'#f9fafb',3)}">สาย</th>
                             <th style="padding:8px 6px;min-width:62px;text-align:center;font-size:11px;font-weight:700;color:#6b7280;white-space:nowrap;top:0;${stickL(86,'#f9fafb',3)}">รวม</th>
