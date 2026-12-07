@@ -22,7 +22,7 @@ A vanilla JS/HTML PWA for planning and running sales delivery routes across mult
 |---|---|---|
 | **`staging2`** | **Live** — what sales reps and admins actually use | `sales-app-7ids` → https://sales-app-7ids.vercel.app |
 | `staging` | Test/pre-release — push here first, check it, then fast-forward `staging2` | `sales-app` → https://sales-app-smooth.vercel.app (production branch switched from `main` to `staging` by the user on 2026-10-08) |
-| `main` | Archive/backup of `staging2`, not deployed anywhere user-facing (third project `sales-assis-app` also builds from the repo — check its production branch before assuming) | — |
+| `main` | Mirror of `staging2` — **also live**: production branch of the third project `sales-assis-app` (verified 2026-12-07; Sup users open it). After every `staging2` release, sync `main` with a merge commit (`git merge --no-ff origin/staging2` on top of `origin/main`) or that domain keeps old code | `sales-assis-app` → https://sales-assis-app.vercel.app |
 
 **⚠️ Don't push the same commit to `staging` and `staging2` back-to-back.** Vercel dedupes by commit SHA per project: if `sales-app-7ids` first builds the SHA as a *Preview* (from the `staging` push), the `staging2` push of that same SHA is skipped and production stays on the old deployment (happened 2026-10-08 with `e3985e9`). Push `staging2` alone and wait for the "Production – sales-app-7ids" deployment before pushing the same SHA elsewhere — or make sure the SHA going to `staging2` is new. Verify with the GitHub deployments API / the served `sw.js` `CACHE_VERSION`, not just the green commit status (a Preview success also shows green).
 
