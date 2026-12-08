@@ -128,18 +128,27 @@ function _getTabKey() {
 }
 
 // ==========================================
-// 🗺️ RouteNav — เปิดร้านทั้งวันใน Google Maps (✅ NEW 2026-12-02)
+// 🗺️ RouteNav — เปิดร้านทั้งวันใน Google Maps (✅ NEW 2026-12-02, ปรับ 2026-12-08)
+// เฉพาะ Sup (route_supervisor) / ASM — เซลไม่เห็นปุ่ม (ผู้ใช้กำหนด 2026-12-08; role 'supervisor'/'admin' ถูกส่งไป index.html อยู่แล้ว)
 // ลิงก์ Google Maps ใส่ได้ ~10 จุดต่อครั้ง (จุดแวะ 9 + ปลายทาง 1) → แบ่งร้านตามลำดับคิวเป็นช่วงละ 10 ร้าน
-// ไม่ใส่ origin = Google Maps เริ่มจากตำแหน่งปัจจุบันของผู้ใช้ (จบช่วงแรกแล้วกดช่วงถัดไปได้เลย)
-// อ่านลำดับจากรายการที่แสดงอยู่ (#route-store-list) — ตรงกับที่เซล/Sup เห็นหลังลากสลับลำดับด้วย
+// ลิงก์ส่งได้แค่พิกัด ตั้งชื่อหมุดไม่ได้ (ส่งชื่อร้านแทน = Maps เอาไปค้นหา อาจพาไปผิดที่) → แผ่นนี้จึงแสดง
+//   "จุดที่ N = คิว X ชื่อร้าน" ตรงกับลำดับจุดแวะใน Maps + ปุ่ม 📍 นำทางไปร้านเดียว
+// ไม่ใส่ origin = Google Maps เริ่มจากตำแหน่งปัจจุบันของผู้ใช้
+// อ่านลำดับจากรายการที่แสดงอยู่ (#route-store-list) = ลำดับหลังแก้ไขลำดับแล้ว; ซ่อนปุ่มระหว่างแก้ลำดับ (ยังไม่กด ✓)
 // ร้านไม่มีพิกัดข้ามไปและแจ้งจำนวน
 // ==========================================
 const RouteNav = {
     PER_LEG: 10,
 
+    allowed: () => typeof App !== 'undefined' && App.isSupervisor(),
+
     syncButton: (count) => {
         const b = document.getElementById('gmaps-day-btn');
-        if (b) b.style.display = count > 0 ? 'block' : 'none';
+        if (!b) return;
+        if (typeof count !== 'number') count = document.querySelectorAll('#route-store-list > .store-item[data-id]').length;
+        const editing = typeof UI !== 'undefined' && UI._editMode;
+        b.style.display = (RouteNav.allowed() && count > 0 && !editing) ? 'block' : 'none';
+        if (editing) RouteNav.close();
     },
 
     _stores: () => {
@@ -151,12 +160,12 @@ const RouteNav = {
         const lat = Number(s.lat), lng = Number(s.lng);
         return Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
     },
+    _pt: (x) => `${Number(x.s.lat)},${Number(x.s.lng)}`,
     _url: (leg) => {
-        const pt = (x) => `${Number(x.s.lat)},${Number(x.s.lng)}`;
         const dest = leg[leg.length - 1];
-        const way  = leg.slice(0, -1).map(pt).join('|');
+        const way  = leg.slice(0, -1).map(RouteNav._pt).join('|');
         return 'https://www.google.com/maps/dir/?api=1&travelmode=driving'
-            + '&destination=' + encodeURIComponent(pt(dest))
+            + '&destination=' + encodeURIComponent(RouteNav._pt(dest))
             + (way ? '&waypoints=' + encodeURIComponent(way) : '');
     },
     _legs: () => {
@@ -168,9 +177,10 @@ const RouteNav = {
     },
 
     open: () => {
+        if (!RouteNav.allowed()) return;
+        if (typeof UI !== 'undefined' && UI._editMode) { showSalesToast('⚠️ กด ✓ ยืนยันลำดับก่อน แล้วค่อยเปิด Maps', true); return; }
         const { legs, skipped } = RouteNav._legs();
         if (!legs.length) { showSalesToast('⚠️ ไม่มีร้านที่มีพิกัดในวันนี้', true); return; }
-        if (legs.length === 1 && !skipped.length) { window.open(RouteNav._url(legs[0]), '_blank'); return; }
         RouteNav._sheet(legs, skipped);
     },
 
@@ -178,17 +188,29 @@ const RouteNav = {
         RouteNav.close();
         const esc = (t) => String(t || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
         const total = legs.reduce((n, l) => n + l.length, 0);
-        const rows = legs.map((leg, i) => {
+        const one   = (x) => 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' + encodeURIComponent(RouteNav._pt(x));
+        const cards = legs.map((leg, i) => {
             const a = leg[0], z = leg[leg.length - 1];
-            return `<a href="${RouteNav._url(leg)}" target="_blank" rel="noopener" onclick="RouteNav._mark(this)"
-                style="display:flex;align-items:center;gap:10px;padding:12px;border:1px solid #d1fae5;border-radius:12px;background:#f0fdf4;text-decoration:none;color:#065f46;margin-bottom:8px;">
-                <span style="flex-shrink:0;width:30px;height:30px;border-radius:50%;background:#059669;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:13px;">${i + 1}</span>
-                <span style="flex:1;min-width:0;">
-                    <span style="display:block;font-weight:800;font-size:13px;">ช่วงที่ ${i + 1} · ร้านลำดับ ${a.seq}–${z.seq} (${leg.length} ร้าน)</span>
-                    <span style="display:block;font-size:11px;color:#047857;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(a.s.name)} → ${esc(z.s.name)}</span>
-                </span>
-                <span style="flex-shrink:0;font-size:12px;font-weight:800;">เปิด ↗</span>
-            </a>`;
+            const stops = leg.map((x, j) => `
+                <div style="display:flex;align-items:center;gap:8px;padding:6px 2px;border-top:1px solid #ecfdf5;">
+                    <span style="flex-shrink:0;min-width:46px;font-size:10px;font-weight:800;color:#059669;">จุดที่ ${j + 1}</span>
+                    <span style="flex:1;min-width:0;font-size:12px;color:#111827;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                        <b style="color:#6b7280;font-weight:700;">${x.seq}.</b> ${esc(x.s.name)}${x.s.code ? ` <span style="color:#9ca3af;font-size:10px;">${esc(x.s.code)}</span>` : ''}</span>
+                    <a href="${one(x)}" target="_blank" rel="noopener" title="นำทางไปร้านนี้ร้านเดียว"
+                        style="flex-shrink:0;font-size:11px;font-weight:700;padding:3px 8px;border-radius:7px;border:1px solid #d1d5db;background:#fff;color:#374151;text-decoration:none;">📍 นำทาง</a>
+                </div>`).join('');
+            return `<div style="border:1px solid #d1fae5;border-radius:12px;background:#f0fdf4;margin-bottom:10px;overflow:hidden;">
+                <a href="${RouteNav._url(leg)}" target="_blank" rel="noopener" onclick="RouteNav._mark(this)"
+                    style="display:flex;align-items:center;gap:10px;padding:12px;text-decoration:none;color:#065f46;">
+                    <span style="flex-shrink:0;width:30px;height:30px;border-radius:50%;background:#059669;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:13px;">${i + 1}</span>
+                    <span style="flex:1;min-width:0;">
+                        <span style="display:block;font-weight:800;font-size:13px;">${legs.length > 1 ? `ช่วงที่ ${i + 1} · ` : ''}คิว ${a.seq}–${z.seq} (${leg.length} ร้าน)</span>
+                        <span style="display:block;font-size:11px;color:#047857;">เปิดเส้นทางใน Google Maps</span>
+                    </span>
+                    <span style="flex-shrink:0;font-size:12px;font-weight:800;background:#059669;color:#fff;padding:6px 10px;border-radius:8px;">เปิด ↗</span>
+                </a>
+                <div style="background:#fff;padding:2px 10px 4px;">${stops}</div>
+            </div>`;
         }).join('');
         const skip = skipped.length
             ? `<div style="font-size:11px;color:#b45309;background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:8px 10px;margin-bottom:8px;">
@@ -198,18 +220,19 @@ const RouteNav = {
         el.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,0.45);display:flex;align-items:flex-end;justify-content:center;';
         el.onclick = (e) => { if (e.target === el) RouteNav.close(); };
         el.innerHTML = `
-            <div style="background:#fff;width:100%;max-width:480px;border-radius:18px 18px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom));max-height:80vh;overflow-y:auto;font-family:inherit;">
+            <div style="background:#fff;width:100%;max-width:480px;border-radius:18px 18px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom));max-height:85vh;overflow-y:auto;font-family:inherit;">
                 <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
                     <div style="font-weight:900;font-size:15px;color:#111827;">🗺️ เปิดใน Google Maps</div>
                     <button onclick="RouteNav.close()" aria-label="ปิด" style="border:none;background:none;font-size:20px;color:#9ca3af;cursor:pointer;">✕</button>
                 </div>
-                <div style="font-size:11px;color:#6b7280;margin-bottom:12px;">
-                    ${total} ร้าน ตามลำดับคิว · Google Maps เปิดได้ครั้งละ ${RouteNav.PER_LEG} จุด จึงแบ่งเป็น ${legs.length} ช่วง เริ่มจากตำแหน่งปัจจุบันของคุณ</div>
-                ${skip}${rows}
+                <div style="font-size:11px;color:#6b7280;margin-bottom:12px;line-height:1.5;">
+                    ${total} ร้าน ตามลำดับคิว เริ่มจากตำแหน่งปัจจุบันของคุณ${legs.length > 1 ? ` · Google Maps เปิดได้ครั้งละ ${RouteNav.PER_LEG} จุด จึงแบ่งเป็น ${legs.length} ช่วง` : ''}<br>
+                    ใน Maps หมุดไม่มีชื่อร้าน — <b>"จุดที่"</b> ด้านล่างเรียงตรงกับจุดแวะใน Maps</div>
+                ${skip}${cards}
             </div>`;
         document.body.appendChild(el);
     },
-    _mark: (a) => { a.style.background = '#e5e7eb'; a.style.borderColor = '#d1d5db'; a.style.color = '#4b5563'; },
+    _mark: (a) => { a.style.background = '#e5e7eb'; a.style.color = '#4b5563'; },
     close: () => document.getElementById('route-nav-sheet')?.remove(),
 };
 
@@ -220,6 +243,7 @@ const UI = {
         UI._editMode = true;
         document.getElementById('edit-order-btn').style.display    = 'none';
         document.getElementById('confirm-order-btn').style.display = 'block';
+        RouteNav.syncButton();   // ซ่อนปุ่ม Maps ระหว่างแก้ลำดับ
         // ✅ UX-FIX-6: visual indicator ว่ากำลัง edit อยู่
         const panel = document.getElementById('route-side-panel');
         if (panel) panel.classList.add('edit-mode');
@@ -250,6 +274,7 @@ const UI = {
         if (window._sortableInstance) window._sortableInstance.option('disabled', true);
         Processor._updateSeqBadges();
         Processor.handleDrag();
+        RouteNav.syncButton();   // แสดงปุ่ม Maps กลับ (ลำดับใหม่)
         showSalesToast('✅ บันทึกลำดับเรียบร้อย');
     },
 
