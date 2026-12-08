@@ -313,7 +313,12 @@
                 <div id="route-side-panel" class="flex-1 flex flex-col overflow-hidden bg-gray-50 relative z-10">
                     <div class="flex justify-between items-center p-3 shrink-0 bg-white border-b shadow-sm">
                         <h3 class="font-bold text-sm text-gray-800" id="route-title">สายวิ่ง</h3>
-                        <div id="edit-order-btn-wrap" style="display:flex;gap:6px;">
+                        <div id="edit-order-btn-wrap" style="display:flex;gap:6px;flex-shrink:0;">
+                            <!-- ✅ NEW (2026-12-02): เปิดร้านทั้งวันใน Google Maps (RouteNav ใน sales-app.js) — แสดงเมื่อมีรายการร้าน -->
+                            <button id="gmaps-day-btn" onclick="RouteNav.open()" title="เปิดร้านทั้งวันใน Google Maps"
+                                style="font-size:11px;font-weight:700;padding:4px 10px;border-radius:7px;border:1px solid #a7f3d0;background:#ecfdf5;color:#047857;cursor:pointer;display:none;white-space:nowrap;">
+                                🗺️ Maps
+                            </button>
                             <button id="edit-order-btn" onclick="UI.startEditOrder()"
                                 style="font-size:11px;font-weight:700;padding:4px 10px;border-radius:7px;border:1px solid #d1d5db;background:white;color:#374151;cursor:pointer;">
                                 ✏️ แก้ไขลำดับ
