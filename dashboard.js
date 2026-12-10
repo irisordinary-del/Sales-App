@@ -1702,7 +1702,16 @@ const Dashboard = {
                     const matched  = gRows.filter(r => CampaignRule.routeOf(r) === route);
                     const byDate = {};
                     allDates.forEach(d => { byDate[d] = new Set(); });
-                    matched.forEach(r => { if (r.kpiDate && byDate[r.kpiDate]) byDate[r.kpiDate].add(String(r.custCode)); });
+                    // ร้านหนึ่งนับแค่ "วันแรก" ที่ซื้อในช่วงแคมเปญ — ซื้อซ้ำวันหลังไม่นับอีก
+                    // (เดิมนับทุกวันที่มีบิล → ผลรวมรายวันเกินยอดร้านรวม เช่น 402V03 9/12 ขึ้น 25 แต่ยอดเพิ่มจริง 18, 2026-12-10)
+                    const firstDate = {};
+                    matched.forEach(r => {
+                        const cust = String(r.custCode);
+                        if (!r.kpiDate || !byDate[r.kpiDate]) return;
+                        const k = kIso(r.kpiDate) || r.kpiDate;
+                        if (!firstDate[cust] || k < firstDate[cust].k) firstDate[cust] = { k, d: r.kpiDate };
+                    });
+                    Object.entries(firstDate).forEach(([cust, f]) => byDate[f.d].add(cust));
                     const totalBought = new Set(matched.map(r => String(r.custCode))).size;
                     const P = CampaignRule.progress(campaign, route, totalBought, stores.length);
                     byRoute[route] = {
@@ -1765,7 +1774,7 @@ const Dashboard = {
                         <tbody>${rowsHtml}${totRow}</tbody>
                     </table>
                     <div style="padding:8px 0 0;font-size:10px;color:#9ca3af;position:sticky;left:0;">
-                        💡 ตัวเลข = จำนวนร้านที่ซื้อ "${gName}" วันนั้น · สีเขียว = ดี · สีเหลือง = น้อย · ลากมุมขวาล่างเพื่อย่อ/ขยายกล่อง หรือกด ⤢ ขยายเต็มจอ
+                        💡 ตัวเลข = จำนวนร้านใหม่ที่ซื้อ "${gName}" ครั้งแรกวันนั้น (ซื้อซ้ำวันหลังไม่นับอีก — รวมทุกช่อง = ยอดรวม) · สีเขียว = ดี · สีเหลือง = น้อย · ลากมุมขวาล่างเพื่อย่อ/ขยายกล่อง หรือกด ⤢ ขยายเต็มจอ
                     </div>`;
             };
 
