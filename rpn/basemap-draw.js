@@ -305,4 +305,4 @@
         },
     };
 })();
-;(window.__RPV=window.__RPV||{})['basemap-draw.js']='1.0.4';
+;(window.__RPV=window.__RPV||{})['basemap-draw.js']='1.1.0';

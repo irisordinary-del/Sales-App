@@ -876,4 +876,4 @@ const FileManager = {
 // #bulkUpload ใช้ onchange attribute ใน HTML โดยตรง
 document.addEventListener('DOMContentLoaded', () => {});
 console.log('✅ FileManager v2 loaded');
-;(window.__RPV=window.__RPV||{})['file-manager.js']='1.0.4';
+;(window.__RPV=window.__RPV||{})['file-manager.js']='1.1.0';

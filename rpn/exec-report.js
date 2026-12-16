@@ -792,4 +792,4 @@
 
     window.ExecReport = { run, _collect: collect, _build: build };
 })();
-;(window.__RPV=window.__RPV||{})['exec-report.js']='1.0.4';
+;(window.__RPV=window.__RPV||{})['exec-report.js']='1.1.0';

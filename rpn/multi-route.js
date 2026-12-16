@@ -1252,4 +1252,4 @@ const MultiRoute = (() => {
     };
     boot();
 })();
-;(window.__RPV=window.__RPV||{})['multi-route.js']='1.0.4';
+;(window.__RPV=window.__RPV||{})['multi-route.js']='1.1.0';

@@ -4,7 +4,7 @@
  *  3 เรื่องที่ปิดช่องโหว่ของปุ่ม "+ เพิ่มเดือน" เดิม
  *    1) ล้าง CY ของเดือนเก่าที่ copy ติดมา — DMS ออกเลขใหม่ทุกเดือนโดยนับต่อจากเลขสุดท้าย
  *       (ตรวจจากไฟล์จริง 303: ทุกเดือนได้เลขใหม่ 264 ตัว ไม่เคยใช้ซ้ำ)
- *    2) ซิงก์กับ Customer Master ล่าสุด — ร้านใหม่ / ร้านปิด / ร้านที่ศูนย์ย้ายเซลล์แล้ว
+ *    2) ซิงก์กับ Customer Master ล่าสุด — V1.1.0: ปุ่ม 🔄 Sync Cust Master (ร้านใหม่ / Inactive / พิกัด / ข้อมูล / สาย E)
  *    3) เตือนเมื่อรอบเปลี่ยนความยาว — ร้านที่ค้างอยู่วันที่เกินรอบ และคู่ F2 ที่ต้องขยับ
  * ========================================================================== */
 (function () {
@@ -188,153 +188,347 @@
         fr.readAsArrayBuffer(file);
     });
 
-    let SYNC = null;        // { master, add:[], close:[], move:[] }
+    // ══ V1.1.0 (15 ธ.ค. 2569): 🔄 Sync Cust Master — เอาข้อมูลใหม่จาก Customer Master เข้าแผนเดือนที่เปิดอยู่ ═══
+    //   ใช้ไฟล์ Customer Master ไฟล์เดียว (ไม่ต้องใช้ RoutePlan) · ติ๊กเลือกได้ทีละเรื่อง · ไม่แก้อะไรจนกว่าจะกดยืนยัน
+    //     ⊕ ร้าน Active นอกแผน → กองรอจัดสาย (เฉพาะ Salesman Code P/V/C/E เหมือนการนำเข้า)
+    //     ⊗ ร้านในแผนที่ Master เป็น Inactive → กองออกจากแผน (จำ Day/ลำดับเดิมไว้ ดึงกลับได้)
+    //     📍 พิกัดเปลี่ยน → ย้ายหมุด (สาย / Day / ลำดับเดิม) · ระยะของร้านนั้นใช้ค่าประมาณจนกว่าจะสร้างตารางระยะใหม่
+    //     ✎ อัปเดต Status / Shop type / วันเปิดบัญชี / Segmentation / Brand Bonus
+    //     ⚠️ Salesman Code ไม่ตรงสายในแผน → ดูอย่างเดียว ไม่ย้ายให้ (เดิม V0.x ย้ายเอง)
+    //     ➕ (ไม่บังคับ) สาย E จากไฟล์ RoutePlan → เข้าเดือนที่เปิดอยู่เป็นสายใหม่ ใช้ปฏิทินของศูนย์
+    //   ไม่แตะ: ปฏิทิน / วันหยุด · Day และลำดับของร้านที่จัดไว้ · จุดเริ่ม–จบ
+    let SYNC = null;
+
+    const GEO_TOL_M = 15;                  // พิกัดต่างกันเกินนี้ = ย้ายหมุด
+    const distM = (a, b) => {
+        const R = 6371000, r = Math.PI / 180;
+        const dLat = (b.lat - a.lat) * r, dLng = (b.lng - a.lng) * r;
+        const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLng / 2) ** 2;
+        return 2 * R * Math.asin(Math.min(1, Math.sqrt(x)));
+    };
+    const okGeo = (g) => isFinite(g.lat) && isFinite(g.lng) && !(g.lat === 0 && g.lng === 0);
+    const rtyOf = (c) => ((typeof SysImport !== 'undefined' && SysImport._rtype) ? SysImport._rtype(c) : 'P');
+    const infoOf = (g, s) => ({ status: g.status || '', shopType: g.cat || s.shopType || '', openDate: g.open || s.openDate || '',
+                               segment: g.seg || s.segment || '', brandBonus: g.bb || s.brandBonus || '' });
 
     const analyze = (master) => {
-        const inPlan = new Map();        // id -> {route, store}
-        routeNames().forEach(rt => (State.db.routes[rt] || []).forEach(s => {
-            if (!inPlan.has(String(s.id))) inPlan.set(String(s.id), { rt, s });
+        const R = State.db.routes || {};
+        const where = new Map();         // id -> [{rt, s}] (ร้านอยู่ได้หลายสาย เช่น สายปกติ + สาย E)
+        routeNames().forEach(rt => (R[rt] || []).forEach(s => {
+            if (!s) return;
+            const k = String(s.id);
+            if (!where.has(k)) where.set(k, []);
+            where.get(k).push({ rt, s });
         }));
-        const add = [], close = [], move = [];
+        const add = [], close = [], geo = [], info = [], mismatch = [];
         master.forEach(g => {
-            const cur = inPlan.get(g.id);
+            const at = where.get(g.id);
             const active = !/inactive/i.test(g.status || '');
-            const hasGeo = isFinite(g.lat) && isFinite(g.lng) && !(g.lat === 0 && g.lng === 0);
-            // V1.0.0 (J2): ร้านใหม่เฉพาะ Salesman Code P/V/C/E (เหมือนการนำเข้า)
-            const rty = (typeof SysImport !== 'undefined' && SysImport._rtype) || (() => 'P');
-            if (!cur) { if (active && hasGeo && rty(g.sales) !== 'X') add.push(g); return; }
-            if (!active && !cur.s.inactive) { close.push({ g, ...cur }); return; }
-            if (active && g.sales && cur.rt !== UNASSIGNED && g.sales !== cur.rt
-                && routeNames().includes(g.sales)) move.push({ g, ...cur });
+            if (!at) { if (active && okGeo(g) && rtyOf(g.sales) !== 'X') add.push(g); return; }
+            at.forEach(({ rt, s }) => {
+                if (!active && !s.inactive && rt !== UNASSIGNED) close.push({ g, rt, s });
+                if (okGeo(g) && isFinite(+s.lat) && isFinite(+s.lng)) {
+                    const m = distM({ lat: +s.lat, lng: +s.lng }, g);
+                    if (m > GEO_TOL_M) geo.push({ g, rt, s, m });
+                }
+                const nv = infoOf(g, s);
+                if (Object.keys(nv).some(k => (s[k] || '') !== (nv[k] || ''))) info.push({ g, rt, s });
+            });
+            // Salesman Code ใน Master ไม่ตรงสายที่ร้านอยู่ (ดูอย่างเดียว) — ข้ามถ้าร้านอยู่ในสายนั้นด้วยอยู่แล้ว
+            const live = at.filter(x => !x.s.inactive && x.rt !== UNASSIGNED);
+            if (active && g.sales && live.length && !at.some(x => x.rt === g.sales) && routeNames().includes(g.sales))
+                live.forEach(({ rt, s }) => mismatch.push({ g, rt, s }));
         });
         add.sort((a, b) => String(b.open || '').localeCompare(String(a.open || '')));
-        return { master, add, close, move };
+        geo.sort((a, b) => b.m - a.m);
+        return { master, add, close, geo, info, mismatch, e: null,
+                 on: { add: add.length > 0, close: close.length > 0, geo: geo.length > 0, info: info.length > 0, e: false } };
     };
 
     const openSync = () => {
+        if (!App._currentPlanYM) return UI.showErrorToast('ℹ️ ยังไม่ได้เปิดแผนเดือนไหน — เลือกเดือนก่อน');
         let el = $('msync-modal');
         if (!el) {
             el = document.createElement('div');
             el.id = 'msync-modal';
-            el.className = 'fixed inset-0 bg-black/60 z-[9998] flex items-center justify-center p-4';
+            el.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:9998;display:flex;align-items:center;justify-content:center;padding:16px';
             document.body.appendChild(el);
         }
-        el.classList.remove('hidden');
+        el.style.display = 'flex';
         paintSync();
     };
-    const closeSync = () => { const el = $('msync-modal'); if (el) el.classList.add('hidden'); SYNC = null; };
+    const closeSync = () => { const el = $('msync-modal'); if (el) el.style.display = 'none'; SYNC = null; };
+
+    // ── หน้าต่าง (สไตล์ใส่ในบรรทัด เพราะ tailwind.css ของโปรแกรมตัดคลาสที่ไม่ได้ใช้ทิ้ง) ──
+    const st = (o) => Object.entries(o).map(([k, v]) => k.replace(/[A-Z]/g, m => '-' + m.toLowerCase()) + ':' + v).join(';');
+    const tagNew = '<span style="display:inline-block;background:#dcfce7;color:#166534;border:1px solid #86efac;border-radius:6px;padding:0 5px;font-size:10px;font-weight:800;margin-right:3px">🆕 ใหม่</span>';
+    const tagRA = '<span style="display:inline-block;background:#ffedd5;color:#9a3412;border:1px solid #fdba74;border-radius:6px;padding:0 5px;font-size:10px;font-weight:800;margin-right:3px">🔄 Re-Active</span>';
+    const dLab = (s) => (s.days || []).slice().sort((a, b) => dayNum(a) - dayNum(b)).map(d => String(d).replace('Day ', 'D')).join('·');
+    const lineOf = {
+        add: (g) => (typeof NewStores !== 'undefined' && NewStores.oldOpen && NewStores.oldOpen({ openDate: g.open }) ? tagRA : tagNew)
+                    + `${esc(g.id)} ${esc(g.name || '')} · ${esc(g.sales || '-')}${g.open ? ' · เปิดบัญชี ' + esc(g.open) : ''}`,
+        close: (x) => `${esc(x.g.id)} ${esc(x.g.name || x.s.name || '')} · ${esc(x.rt)}${dLab(x.s) ? ' ' + dLab(x.s) : ''}`,
+        geo: (x) => `${esc(x.g.id)} ${esc(x.g.name || x.s.name || '')} · ${esc(x.rt)}${dLab(x.s) ? ' ' + dLab(x.s) : ''} · ห่างจากเดิม ${x.m >= 1000 ? (x.m / 1000).toFixed(1) + ' กม.' : Math.round(x.m) + ' ม.'}`,
+        info: (x) => {
+            const nv = infoOf(x.g, x.s);
+            const ch = Object.keys(nv).filter(k => (x.s[k] || '') !== (nv[k] || ''))
+                .map(k => ({ status: 'Status', shopType: 'Shop type', openDate: 'เปิดบัญชี', segment: 'Segment', brandBonus: 'BB' }[k] + ' ' + esc(x.s[k] || '–') + ' → ' + esc(nv[k] || '–')));
+            return `${esc(x.g.id)} ${esc(x.g.name || x.s.name || '')} · ${esc(x.rt)} · ${ch.join(' · ')}`;
+        },
+        mismatch: (x) => `${esc(x.g.id)} ${esc(x.g.name || x.s.name || '')} · แผน ${esc(x.rt)} → Master ${esc(x.g.sales)}`,
+    };
+    const list = (k, arr) => {
+        if (!arr.length) return '';
+        const f = lineOf[k];
+        const head = arr.slice(0, 3).map(f).join('<br>');
+        if (arr.length <= 3) return `<div style="font-size:11px;color:#6b7280;margin-top:5px;line-height:1.6">${head}</div>`;
+        return `<div style="font-size:11px;color:#6b7280;margin-top:5px;line-height:1.6">${head}
+          <details style="margin-top:2px"><summary style="cursor:pointer;color:#2563eb;font-weight:700">ดูทั้งหมด ${arr.length.toLocaleString()} รายการ</summary>
+          <div style="max-height:180px;overflow:auto;margin-top:4px;border-top:1px dashed #e5e7eb;padding-top:4px">${arr.slice(3, 500).map(f).join('<br>')}${arr.length > 500 ? '<br>…' : ''}</div></details></div>`;
+    };
+    const sec = (o) => {
+        const n = o.n, has = n > 0;
+        const bd = has ? o.bd : '#e5e7eb', bg = has ? o.bg : '#f9fafb';
+        return `<div style="${st({ border: '1.5px solid ' + bd, background: bg, borderRadius: '14px', padding: '10px 12px', marginBottom: '8px' })}">
+          <label style="display:flex;align-items:flex-start;gap:10px;cursor:${o.view || !has ? 'default' : 'pointer'}">
+            ${o.view ? '<span style="width:17px;height:17px;margin-top:3px;flex-shrink:0;font-size:13px;text-align:center">👁</span>'
+                     : `<input type="checkbox" ${o.on && has ? 'checked' : ''} ${has ? '' : 'disabled'} onchange="Month._tick('${o.k}', this.checked)" style="width:17px;height:17px;margin-top:3px;flex-shrink:0;accent-color:${o.c}">`}
+            <div style="flex:1;min-width:0">
+              <div style="display:flex;align-items:center;gap:8px">
+                <span style="font-weight:800;font-size:14px;color:${has ? '#111827' : '#9ca3af'}">${o.t}</span>
+                <span style="margin-left:auto;font-weight:900;font-size:20px;color:${has ? o.c : '#d1d5db'}">${n.toLocaleString()}</span>
+                <span style="font-size:11px;color:#6b7280">${o.unit || 'ร้าน'}</span>
+              </div>
+              <div style="font-size:11.5px;color:#4b5563;margin-top:1px">${o.d}</div>
+              ${has ? list(o.k, o.arr) : ''}
+            </div>
+          </label></div>`;
+    };
+    // ร้านที่จะมากับสาย E ไม่นับ/ไม่ใส่กองรอจัดสายซ้ำ
+    const eIds = (d) => new Set(d.on.e && d.e && d.e.routes ? Object.values(d.e.routes).flatMap(a => a.map(x => String(x.id))) : []);
+    const addList = (d) => { const x = eIds(d); return x.size ? d.add.filter(g => !x.has(String(g.id))) : d.add; };
+    const pending = (d) => (d.on.add ? addList(d).length : 0) + (d.on.close ? d.close.length : 0) + (d.on.geo ? d.geo.length : 0)
+        + (d.on.info ? d.info.length : 0) + (d.on.e && d.e && d.e.routes ? Object.keys(d.e.routes).length : 0);
 
     const paintSync = () => {
         const el = $('msync-modal');
         if (!el) return;
         const d = SYNC;
+        const ymL = App.ymToLabel ? App.ymToLabel(App._currentPlanYM) : App._currentPlanYM;
+        const n = d ? pending(d) : 0;
+        const eBox = !d ? '' : (() => {
+            const e = d.e;
+            const nE = e && e.routes ? Object.keys(e.routes).length : 0;
+            const body = !e ? `<div style="font-size:11px;color:#6b7280;margin-top:2px">ใช้ตอนนำเข้าครั้งแรกไม่ได้ติ๊ก E · เลือกไฟล์ MST - RoutePlan Detail → สาย E ที่ยังไม่มีในแผนจะเข้าแผน ${esc(ymL)} เป็นสายใหม่ (สายเดิมไม่ถูกแตะ · วันที่วิ่งตามปฏิทินของศูนย์)</div>
+                  <label style="display:inline-block;margin-top:6px;font-size:11px;font-weight:700;color:#4338ca;border:1px solid #a5b4fc;background:#fff;border-radius:8px;padding:3px 10px;cursor:pointer">📄 เลือกไฟล์ RoutePlan
+                  <input type="file" accept=".xlsx,.xls" style="display:none" onchange="Month._pickE(event)"></label>`
+                : e.err ? `<div style="font-size:11.5px;color:#b91c1c;margin-top:2px">${esc(e.err)}</div>
+                  <label style="display:inline-block;margin-top:6px;font-size:11px;font-weight:700;color:#4338ca;border:1px solid #a5b4fc;background:#fff;border-radius:8px;padding:3px 10px;cursor:pointer">📄 เลือกไฟล์ใหม่
+                  <input type="file" accept=".xlsx,.xls" style="display:none" onchange="Month._pickE(event)"></label>`
+                : `<div style="font-size:11px;color:#4b5563;margin-top:2px">ไฟล์ ${esc(e.file)} · เดือน ${esc(e.ymLabel)} · ${nE ? `จะเพิ่ม ${nE} สาย ${Object.values(e.routes).reduce((t, a) => t + a.length, 0).toLocaleString()} ร้าน` : 'ไม่มีสาย E ใหม่'}${e.have.length ? ` · มีในแผนแล้ว ${e.have.length} สาย (ไม่แตะ)` : ''}</div>
+                  ${nE ? `<div style="font-size:11px;color:#6b7280;margin-top:4px;line-height:1.6">${Object.entries(e.routes).map(([rt, a]) => `<b>${esc(rt)}</b> ${a.length.toLocaleString()} ร้าน · ${new Set(a.flatMap(x => x.days || [])).size} ตลาด`).join('<br>')}</div>` : ''}
+                  ${e.dupAdd ? `<div style="font-size:10.5px;color:#9a3412;margin-top:3px">ร้าน ${e.dupAdd} ร้านในสาย E เหล่านี้จะไม่ถูกใส่กองรอจัดสายซ้ำ</div>` : ''}`;
+            return `<div style="border:1.5px dashed ${e && !e.err && nE ? '#818cf8' : '#c7d2fe'};background:#f8faff;border-radius:14px;padding:10px 12px;margin:10px 0 4px">
+              <label style="display:flex;align-items:flex-start;gap:10px">
+                <input type="checkbox" ${d.on.e ? 'checked' : ''} ${e && !e.err && nE ? '' : 'disabled'} onchange="Month._tick('e', this.checked)" style="width:17px;height:17px;margin-top:3px;flex-shrink:0;accent-color:#4f46e5">
+                <div style="flex:1;min-width:0"><div style="font-weight:800;font-size:13.5px;color:#1e1b4b">➕ เพิ่มสาย E (Spare/Gainer) จากไฟล์ RoutePlan <span style="font-weight:400;font-size:11px;color:#6b7280">· ไม่บังคับ</span></div>
+                ${body}</div></label></div>`;
+        })();
         el.innerHTML = `
-          <div class="bg-white rounded-2xl shadow-2xl w-full max-w-lg p-4 max-h-[90vh] overflow-y-auto">
-            <h3 class="font-black text-gray-800 mb-1">🔄 ซิงก์กับ Customer Master ล่าสุด</h3>
-            <p class="text-[11px] text-gray-500 mb-3 leading-snug">
-              แผนที่ยกยอดมาจากเดือนก่อนเป็นร้านชุดเดิม — ตรวจกับไฟล์ Master ล่าสุดว่ามีร้านเปิดใหม่
-              ร้านปิดไป หรือร้านที่ศูนย์ย้ายเซลล์แล้วหรือไม่ (ไม่แก้อะไรจนกว่าจะกดยืนยัน)
-            </p>
+          <div style="background:#fff;border-radius:18px;box-shadow:0 25px 50px -12px rgba(0,0,0,.35);width:100%;max-width:640px;padding:18px 20px;max-height:92vh;overflow:auto">
+            <div style="display:flex;align-items:center;gap:8px">
+              <h3 style="font-weight:900;font-size:17px;color:#111827">🔄 Sync Customer Master</h3>
+              <span style="margin-left:auto;background:#eef2ff;color:#4338ca;font-weight:800;font-size:11px;border-radius:8px;padding:3px 9px">เข้าแผน ${esc(ymL)} (ที่เปิดอยู่)</span>
+            </div>
+            <p style="font-size:11.5px;color:#6b7280;margin:4px 0 12px;line-height:1.5">อัปเดตข้อมูลลูกค้าเข้าแผนเดือนที่เปิดอยู่ ใช้ไฟล์ Customer Master ไฟล์เดียว · ไม่แก้อะไรจนกว่าจะกดยืนยัน</p>
             ${!d ? `
-              <label class="block border-2 border-dashed border-gray-300 rounded-xl p-5 text-center cursor-pointer hover:border-indigo-400 hover:bg-indigo-50/40 transition">
-                <input type="file" accept=".xlsx,.xls" class="hidden" onchange="Month.pick(event)">
-                <p class="text-sm font-bold text-gray-700">เลือกไฟล์ MST - Customer Master</p>
-                <p class="text-[11px] text-gray-400 mt-0.5">ไฟล์เดียวพอ ไม่ต้องใช้ RoutePlan</p>
-              </label>` : `
-              <div class="space-y-2 mb-3">
-                ${row('⊕ ร้านเปิดใหม่ (ยังไม่อยู่ในแผน)', d.add.length, 'จะเข้ากอง "รอจัดสาย" ให้จัดวันเอง',
-                      'border-emerald-200 bg-emerald-50', 'text-emerald-600',
-                      d.add.slice(0, 4).map(x => x.name || x.id))}
-                ${row('⊗ ร้านที่ปิด/Inactive แล้ว', d.close.length, 'จะถูกพักออกจากแผน (ไม่ลบทิ้ง กู้คืนได้)',
-                      'border-red-200 bg-red-50', 'text-red-600',
-                      d.close.slice(0, 4).map(x => (x.g.name || x.g.id) + ' · ' + x.rt))}
-                ${row('⇄ ร้านที่ Master ระบุเซลล์ใหม่', d.move.length, 'จะย้ายไปสายตาม Salesman Code และล้างวันเดิม',
-                      'border-amber-200 bg-amber-50', 'text-amber-600',
-                      d.move.slice(0, 4).map(x => (x.g.name || x.g.id) + ' · ' + x.rt + ' → ' + x.g.sales))}
+              <label style="display:block;border:2px dashed #cbd5e1;border-radius:14px;padding:22px;text-align:center;cursor:pointer;background:#f8fafc">
+                <input type="file" accept=".xlsx,.xls" style="display:none" onchange="Month.pick(event)">
+                <div style="font-size:24px">📄</div>
+                <div style="font-size:14px;font-weight:800;color:#374151;margin-top:4px">เลือกไฟล์ MST - Customer Master</div>
+                <div style="font-size:11px;color:#9ca3af;margin-top:2px">ไฟล์เดียวพอ ไม่ต้องใช้ RoutePlan</div>
+              </label>
+              <button onclick="Month.closeSync()" style="width:100%;margin-top:12px;background:#f3f4f6;padding:9px;border-radius:12px;font-size:14px;font-weight:700;color:#374151">ปิด</button>` : `
+              <div style="display:flex;align-items:center;gap:10px;border:1.5px solid #a7f3d0;background:#ecfdf5;border-radius:12px;padding:8px 12px;margin-bottom:12px">
+                <span style="font-size:20px">📄</span>
+                <div style="flex:1;min-width:0"><div style="font-weight:800;font-size:13px;color:#065f46;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.file || 'Customer Master')}</div>
+                <div style="font-size:11px;color:#047857">ในไฟล์ ${d.master.size.toLocaleString()} ร้าน · Active ${d.mA.toLocaleString()} · Inactive ${d.mI.toLocaleString()}</div></div>
+                <label style="font-size:11px;font-weight:700;color:#047857;border:1px solid #6ee7b7;background:#fff;border-radius:8px;padding:3px 9px;cursor:pointer">เปลี่ยนไฟล์
+                  <input type="file" accept=".xlsx,.xls" style="display:none" onchange="Month.pick(event)"></label>
               </div>
-              <p class="text-[10.5px] text-gray-400 mb-3">
-                ไฟล์นี้มี ${d.master.size.toLocaleString()} ร้าน · แผนปัจจุบันมี
-                ${routeNames().reduce((t, rt) => t + (State.db.routes[rt] || []).filter(s => !s.inactive).length, 0).toLocaleString()} ร้าน</p>
-              <div class="flex gap-2">
-                <button onclick="Month.closeSync()" class="flex-1 bg-gray-100 hover:bg-gray-200 py-2 rounded-xl text-sm font-bold">ยกเลิก</button>
-                <button onclick="Month.applySync()" ${(d.add.length + d.close.length + d.move.length) ? '' : 'disabled'}
-                  class="flex-1 ${(d.add.length + d.close.length + d.move.length) ? 'bg-gray-900 hover:bg-black' : 'bg-gray-300 cursor-not-allowed'} text-white py-2 rounded-xl text-sm font-bold">
-                  ยืนยันซิงก์</button>
+              <div style="font-size:12px;font-weight:800;color:#374151;margin-bottom:6px">สิ่งที่จะเปลี่ยน <span style="font-weight:400;color:#9ca3af">· ติ๊กเฉพาะที่ต้องการ</span></div>
+              ${sec({ k: 'add', t: '⊕ ร้าน Active นอกแผน → กองรอจัดสาย', n: addList(d).length, arr: addList(d), on: d.on.add, c: '#059669', bd: '#a7f3d0', bg: '#f0fdf4',
+                      d: `ร้านเปิดใหม่ / เปิดกลับ ที่ยังไม่อยู่ในแผน ${esc(ymL)} — RS ลากเข้าสายและวันเอง` })}
+              ${sec({ k: 'close', t: '⊗ ร้านในแผนที่ Inactive แล้ว → กองออกจากแผน', n: d.close.length, arr: d.close, on: d.on.close, c: '#dc2626', bd: '#fecaca', bg: '#fef2f2',
+                      d: 'พักออกจากแผน ไม่ลบทิ้ง · ดึงกลับได้จากกองออกจากแผน (กลับ Day เดิม)' })}
+              ${sec({ k: 'geo', t: '📍 พิกัดเปลี่ยน → ย้ายหมุดตาม Master', n: d.geo.length, arr: d.geo, on: d.on.geo, c: '#2563eb', bd: '#bfdbfe', bg: '#eff6ff',
+                      d: `ร้านยังอยู่สาย / Day / ลำดับเดิม — ระยะของร้านที่ย้ายใช้ค่าประมาณจนกว่าจะสร้างตารางระยะถนนใหม่ (นับเมื่อห่างเกิน ${GEO_TOL_M} ม.)` })}
+              ${sec({ k: 'info', t: '✎ อัปเดต Status / Shop type / วันเปิดบัญชี', n: d.info.length, arr: d.info, on: d.on.info, c: '#7c3aed', bd: '#ddd6fe', bg: '#f5f3ff',
+                      d: 'ข้อมูลประกอบรายงาน Executive และป้าย 🔄 Re-Active — ไม่กระทบการจัดสาย' })}
+              ${sec({ k: 'mismatch', view: true, t: '⚠️ Salesman Code ใน Master ไม่ตรงกับสายในแผน', n: d.mismatch.length, arr: d.mismatch, c: '#b45309', bd: '#fde68a', bg: '#fffbeb',
+                      d: 'แสดงให้ดูอย่างเดียว — ระบบไม่ย้ายสายให้ (ถ้าจะย้าย ให้ RS ลากเอง แล้วระบบออก Geo Tree ให้ตอน Export)' })}
+              ${eBox}
+              <div style="display:flex;gap:8px;align-items:flex-start;background:#f0fdfa;border:1.5px solid #99f6e4;border-radius:12px;padding:9px 12px;margin-top:10px">
+                <span style="font-size:16px">🛡️</span>
+                <div style="font-size:11.5px;color:#115e59;line-height:1.55"><b>ไม่แตะ:</b> วันหยุด / ปฏิทิน · Day และลำดับที่จัดไว้ · จุดเริ่ม–จบ · ร้านในสายอื่น<br>กด Ctrl+Z ย้อนกลับได้ทันทีหลัง Sync (ยกเว้นสาย E ที่เพิ่ม — ลบด้วยปุ่ม 🗑️ ลบสาย) · ควรกด 💾 Save ก่อน</div>
+              </div>
+              <div style="display:flex;gap:8px;margin-top:14px">
+                <button onclick="Month.closeSync()" style="flex:1;background:#f3f4f6;padding:10px;border-radius:12px;font-size:14px;font-weight:700;color:#374151">ยกเลิก</button>
+                <button onclick="Month.applySync()" ${n ? '' : 'disabled'} style="flex:2;background:${n ? '#0d9488' : '#cbd5e1'};color:#fff;padding:10px;border-radius:12px;font-size:14px;font-weight:800;cursor:${n ? 'pointer' : 'not-allowed'}">
+                  ${n ? `✅ ยืนยัน Sync (${n.toLocaleString()} รายการ)` : 'ไม่มีอะไรต้องเปลี่ยน'}</button>
               </div>`}
-            ${!d ? `<button onclick="Month.closeSync()" class="w-full mt-3 bg-gray-100 hover:bg-gray-200 py-2 rounded-xl text-sm font-bold">ปิด</button>` : ''}
           </div>`;
     };
 
-    const row = (title, n, sub, boxCls, numCls, sample) => `
-        <div class="border rounded-xl px-3 py-2 ${n ? boxCls : 'border-gray-200 bg-gray-50'}">
-          <div class="flex items-center gap-2">
-            <span class="text-[12px] font-bold text-gray-700 flex-1">${title}</span>
-            <span class="text-[18px] font-black ${n ? numCls : 'text-gray-300'}">${n.toLocaleString()}</span>
-          </div>
-          <p class="text-[10px] text-gray-500 leading-snug">${sub}</p>
-          ${n && sample.length ? `<p class="text-[9.5px] text-gray-400 truncate">${esc(sample.join(' · '))}${n > 4 ? ' …' : ''}</p>` : ''}
-        </div>`;
+    // ── สาย E จากไฟล์ RoutePlan (ใช้ตัวอ่าน/จับคู่ของหน้านำเข้า แล้วเขียนเข้าเดือนที่เปิดอยู่เอง) ──
+    const pickE = async (ev) => {
+        const f = ev.target.files && ev.target.files[0];
+        ev.target.value = '';
+        if (!f || !SYNC) return;
+        const d = SYNC;
+        const S = (typeof SysImport !== 'undefined') ? SysImport : null;      // const ระดับไฟล์ — ไม่อยู่บน window
+        if (!S || !S._buildMonth || !d.fileObj) { d.e = { err: 'ใช้ตัวนำเข้าไม่ได้ในเวอร์ชันนี้' }; return paintSync(); }
+        const keep = { files: S._files, data: S._data, routes: S._routes, months: S._months, withOutside: S._withOutside, reuse: S._reuse, last: S._last };
+        try {
+            S._files = { plan: f, master: d.fileObj, geo: null };
+            S._reuse = false; S._last = null;
+            await S.analyze();
+            const D = S._data;
+            if (!D || !D.yms || !D.yms.length) throw new Error('อ่านไฟล์ RoutePlan ไม่สำเร็จ หรือไม่มีข้อมูลแผน');
+            const ym = D.yms[D.yms.length - 1];
+            const eCodes = Object.keys(D.months[ym].routes).filter(c => rtyOf(c) === 'E');
+            if (!eCodes.length) throw new Error(`ไฟล์นี้ (${App.ymToLabel ? App.ymToLabel(ym) : ym}) ไม่มีสาย E`);
+            const have = eCodes.filter(c => routeNames().includes(c));
+            const want = eCodes.filter(c => !have.includes(c));
+            const routes = {};
+            if (want.length) {
+                D.routeCodes.forEach(c => { S._routes[c] = want.includes(c); });
+                S._withOutside = false;
+                const built = S._buildMonth(ym);
+                want.forEach(c => {
+                    const arr = (built.routes[c] || []).map(x => {
+                        const y = { ...x, cy: '', cys: {}, selected: false };
+                        delete y.vd; delete y.dayOriginal;      // วันที่ / CY ของเดือนในไฟล์ ไม่ใช้กับเดือนนี้
+                        return y;
+                    });
+                    if (arr.length) routes[c] = arr;
+                });
+            }
+            const inE = new Set(Object.values(routes).flatMap(a => a.map(x => String(x.id))));
+            const dupAdd = d.add.filter(g => inE.has(String(g.id))).length;
+            d.e = { file: f.name, ym, ymLabel: App.ymToLabel ? App.ymToLabel(ym) : ym, routes, have, dupAdd };
+            d.on.e = Object.keys(routes).length > 0;
+        } catch (e) {
+            d.e = { err: '❌ ' + ((e && e.message) || e) };
+            d.on.e = false;
+        } finally {
+            Object.assign(S, { _files: keep.files, _data: keep.data, _routes: keep.routes, _months: keep.months,
+                               _withOutside: keep.withOutside, _reuse: keep.reuse, _last: keep.last });
+            UI.hideLoader();
+        }
+        paintSync();
+    };
 
     const applySync = async () => {
         const d = SYNC;
-        if (!d) return;
-        UI.showLoader('🔄 กำลังซิงก์...', '');
+        if (!d || !pending(d)) return;
+        UI.showLoader('🔄 กำลัง Sync Customer Master...', '');
         try {
             const R = State.db.routes;
             if (!R[UNASSIGNED]) R[UNASSIGNED] = [];
             const touched = new Set();
+            const now = new Date().toISOString();
+            const done = { add: 0, close: 0, geo: 0, info: 0, e: 0, eStores: 0 };
 
-            d.add.forEach(g => {
-                R[UNASSIGNED].push({
-                    id: g.id, code: g.id, name: g.name || ('Store_' + g.id),
-                    lat: +g.lat, lng: +g.lng, freq: 1, days: [], seqs: {}, selected: false,
-                    salesCode: g.sales || '', shopType: g.cat, subDistrict: g.city,
-                    district: g.dist, province: g.state, marketName: '', cy: '', cys: {}, dayOriginal: '',
-                    status: g.status || '', openDate: g.open || '', segment: g.seg || '', brandBonus: g.bb || '',
+            // ➕ สาย E (ก่อน — ร้านในสาย E ไม่ต้องเข้ากองรอจัดสายซ้ำ)
+            const inE = new Set();
+            if (d.on.e && d.e && d.e.routes) {
+                Object.entries(d.e.routes).forEach(([rt, arr]) => {
+                    if (Array.isArray(R[rt]) && R[rt].length) return;          // มีอยู่แล้ว ไม่แตะ
+                    R[rt] = arr.map(x => ({ ...x }));
+                    arr.forEach(x => inE.add(String(x.id)));
+                    touched.add(rt); done.e++; done.eStores += arr.length;
                 });
-                touched.add(UNASSIGNED);
-            });
-            d.close.forEach(({ rt, s }) => { s.inactive = true; touched.add(rt); });
-            d.move.forEach(({ g, rt, s }) => {
-                const to = g.sales;
-                if (!Array.isArray(R[to])) return;
-                R[rt] = (R[rt] || []).filter(x => String(x.id) !== String(s.id));
-                s.days = []; s.seqs = {}; s.cys = {}; s.cy = ''; s.freq = 1; s.route = to; s.salesCode = to;
-                R[to].push(s);
-                touched.add(rt); touched.add(to);
+            }
+            // ⊕ ร้านนอกแผน → รอจัดสาย
+            if (d.on.add) {
+                const have = new Set(R[UNASSIGNED].map(x => String(x.id)));
+                d.add.forEach(g => {
+                    if (inE.has(String(g.id)) || have.has(String(g.id))) return;
+                    R[UNASSIGNED].push({
+                        id: g.id, code: g.id, name: g.name || ('Store_' + g.id),
+                        lat: +g.lat, lng: +g.lng, freq: 1, days: [], seqs: {}, selected: false,
+                        salesCode: g.sales || '', shopType: g.cat, subDistrict: g.city,
+                        district: g.dist, province: g.state, marketName: '', cy: '', cys: {}, dayOriginal: '',
+                        status: g.status || '', openDate: g.open || '', segment: g.seg || '', brandBonus: g.bb || '',
+                    });
+                    touched.add(UNASSIGNED); done.add++;
+                });
+            }
+            // ⊗ Inactive → กองออกจากแผน (แบบเดียวกับปุ่มเอาออกจากแผน: จำ Day/ลำดับไว้ ดึงกลับได้)
+            if (d.on.close) {
+                const reflow = new Map();
+                d.close.forEach(({ rt, s }) => {
+                    if (s.inactive) return;
+                    const days = [...(s.days || [])];
+                    s.wasPlan = { days, seqs: { ...(s.seqs || {}) }, freq: s.freq == null ? 1 : s.freq, at: now };
+                    if (s.fqs) s.wasPlan.fqs = { ...s.fqs };
+                    if (s.runOf) s.wasPlan.runOf = JSON.parse(JSON.stringify(s.runOf));
+                    if (days.length) { if (!reflow.has(rt)) reflow.set(rt, new Set()); days.forEach(x => reflow.get(rt).add(x)); }
+                    s.days = []; s.seqs = {}; s.cys = {}; s.cy = '';
+                    delete s.fqs; delete s.runOf;
+                    s.inactive = true; s.removedAt = now; s.selected = false; s.masterInactive = true;
+                    touched.add(rt); done.close++;
+                });
+                if (typeof SeqTool !== 'undefined' && SeqTool.compact)
+                    reflow.forEach((days, rt) => days.forEach(x => { try { SeqTool.compact(x, rt); } catch (e) {} }));
+            }
+            // 📍 พิกัดใหม่ — geoAt: ตารางระยะถนนที่สร้างก่อนเวลานี้ไม่ใช้กับร้านนี้ (road-dist.js)
+            if (d.on.geo) d.geo.forEach(({ g, rt, s }) => { s.lat = +g.lat; s.lng = +g.lng; s.geoAt = now; touched.add(rt); done.geo++; });
+            // ✎ Status / Shop type / วันเปิดบัญชี ...
+            if (d.on.info) d.info.forEach(({ g, rt, s }) => {
+                Object.assign(s, infoOf(g, s));
+                s.masterInactive = /inactive/i.test(g.status || '');
+                touched.add(rt); done.info++;
             });
 
-            // V0.9.0: อัปเดต Status / Shop type / วันเปิดบัญชี / Segmentation ของร้านเดิมให้ตรง Master ล่าสุด
-            //   (รายงาน Executive ใช้ดูร้านที่เปลี่ยน Shop type และร้านในแผนที่ InActive)
-            routeNames().forEach(rt => (R[rt] || []).forEach(s => {
-                const g = d.master.get(String(s.id));
-                if (!g) return;
-                const nv = { status: g.status || '', shopType: g.cat || s.shopType, openDate: g.open || s.openDate || '',
-                             segment: g.seg || s.segment || '', brandBonus: g.bb || s.brandBonus || '' };
-                if (Object.keys(nv).some(k => (s[k] || '') !== (nv[k] || ''))) { Object.assign(s, nv); touched.add(rt); }
-            }));
             let mA = 0, mI = 0;
-            const mAB = { P: 0, V: 0, C: 0, E: 0, X: 0 };          // V0.9.10: Active แยกตามประเภทสายของ Salesman Code
-            const rty = (typeof SysImport !== 'undefined' && SysImport._rtype) || (() => 'X');
-            d.master.forEach(g => { if (/inactive/i.test(g.status || '')) mI++; else { mA++; mAB[rty(g.sales)]++; } });
-            try { await App.dbRef.set({ masterInfo: { at: new Date().toISOString(), ym: App._currentPlanYM, mActive: mA, mInactive: mI, mActiveBy: mAB } }, { merge: true }); } catch (e) {}
+            const mAB = { P: 0, V: 0, C: 0, E: 0, X: 0 };
+            d.master.forEach(g => { if (/inactive/i.test(g.status || '')) mI++; else { mA++; mAB[rtyOf(g.sales)]++; } });
+            if (typeof EditHistory !== 'undefined') EditHistory.mark('Sync Cust Master');
             await Promise.all([...touched].map(saveRoute));
             await App.planRef(App._currentPlanYM).set({
                 routeList: Object.keys(R).sort((a, b) => a.localeCompare(b, 'th', { numeric: true })),
                 updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+                lastSync: { at: now, file: d.file || '', ...done },
             }, { merge: true });
+            // จำนวน Active ใน Master (รายงาน Executive) — เขียนท้ายสุด: เอกสารศูนย์เปลี่ยน = ระบบโหลดแผนใหม่ทั้งเดือน
+            //   ถ้าเขียนก่อนบันทึกสาย จะโหลดของเก่ากลับมาทับระหว่างทาง (บั๊กของปุ่มซิงก์รุ่นก่อน)
+            if (d.on.info || d.on.add || d.on.close) {
+                try { await App.dbRef.set({ masterInfo: { at: now, ym: App._currentPlanYM, mActive: mA, mInactive: mI, mActiveBy: mAB, file: d.file || '', via: 'sync' } }, { merge: true }); } catch (e) {}
+            }
 
             UI.hideLoader();
-            const n = d.add.length + d.close.length + d.move.length;
             closeSync();
-            if (typeof EditHistory !== 'undefined') EditHistory.mark('ซิงก์ Master');
-            UI.render();
-            UI.showSaveToast(`✅ ซิงก์แล้ว — ร้านใหม่ ${d.add.length} · พัก ${d.close.length} · ย้ายสาย ${d.move.length}`);
-            return n;
+            try { State.db.routeList = Object.keys(R).sort((a, b) => a.localeCompare(b, 'th', { numeric: true })); } catch (e) {}
+            try {
+                if (typeof MultiRoute !== 'undefined' && MultiRoute.setOpen) MultiRoute.setOpen(MultiRoute.open); else UI.render();
+            } catch (e) { try { UI.render(); } catch (e2) {} }
+            try { if (window.Removed && Removed._paintBasket) Removed._paintBasket(); } catch (e) {}
+            try { if (window.NewStores && NewStores.reload) NewStores.reload(); } catch (e) {}
+            try { const pg = $('page-overview'); if (pg && !pg.classList.contains('hidden') && window.PlanOverview) PlanOverview.render(); } catch (e) {}
+            const parts = [];
+            if (done.add) parts.push(`ร้านใหม่ ${done.add}`);
+            if (done.close) parts.push(`พัก Inactive ${done.close}`);
+            if (done.geo) parts.push(`ย้ายหมุด ${done.geo}`);
+            if (done.info) parts.push(`อัปเดตข้อมูล ${done.info}`);
+            if (done.e) parts.push(`สาย E ${done.e} สาย (${done.eStores} ร้าน)`);
+            UI.showSaveToast(`✅ Sync แล้ว — ${parts.join(' · ') || 'ไม่มีการเปลี่ยนแปลง'} · ย้อนกลับได้ (Ctrl+Z)`);
+            return done;
         } catch (e) {
             UI.hideLoader();
             console.error('[Month.sync]', e);
-            UI.showErrorToast('❌ ซิงก์ไม่สำเร็จ: ' + (e && e.message));
+            UI.showErrorToast('❌ Sync ไม่สำเร็จ: ' + (e && e.message));
         }
     };
 
@@ -348,6 +542,9 @@
             try {
                 const m = await readMaster(f);
                 SYNC = analyze(m);
+                SYNC.file = f.name; SYNC.fileObj = f;
+                SYNC.mA = 0; SYNC.mI = 0;
+                m.forEach(g => { if (/inactive/i.test(g.status || '')) SYNC.mI++; else SYNC.mA++; });
                 UI.hideLoader();
                 paintSync();
             } catch (e) {
@@ -355,7 +552,9 @@
                 UI.showErrorToast('❌ ' + e.message);
             }
         },
-        _analyze: analyze, _readMaster: readMaster,
+        _tick(k, v) { if (SYNC && SYNC.on) { SYNC.on[k] = !!v; paintSync(); } },
+        _pickE: pickE,
+        _analyze: analyze, _readMaster: readMaster, get _sync() { return SYNC; },
     };
 
     // ══ ผูกกับปุ่มสร้างเดือนใหม่ ═══════════════════════════════════════════
@@ -394,4 +593,4 @@
     };
     document.addEventListener('DOMContentLoaded', () => setTimeout(boot, 800));
 })();
-;(window.__RPV=window.__RPV||{})['month.js']='1.0.4';
+;(window.__RPV=window.__RPV||{})['month.js']='1.1.0';

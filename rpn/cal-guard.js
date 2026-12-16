@@ -160,7 +160,7 @@ const CalGuard = (() => {
               <span class="text-xs text-gray-500">${bad.length ? `${bad.length} สายต้องทำต่อ` : 'ทุกสายพร้อม — ทำแผนต่อได้เลย'}</span>
               <button onclick="CalGuard.close()" class="ml-auto w-8 h-8 rounded-full border border-gray-200 text-gray-500 hover:bg-gray-100 font-bold">✕</button>
             </div>
-            <div class="overflow-auto px-4 py-3">
+            <div class="overflow-auto px-4 py-3" style="overflow:auto;min-height:0;flex:1 1 auto">
               <table class="w-full text-xs">
                 <tr class="text-gray-500 text-left border-b"><th class="py-1 pr-2">สาย</th><th class="pr-2 text-right">รอบ</th><th class="pr-2 text-right">ตลาดที่มีร้าน</th><th class="pr-2 text-right">วันเข้าเยี่ยม/เดือน</th><th>สถานะ / ทำอะไรต่อ</th></tr>
                 ${list.map(x => `<tr class="border-b border-gray-100 ${x.warn.length ? 'bg-amber-50' : ''}" style="vertical-align:top">
@@ -225,4 +225,4 @@ const CalGuard = (() => {
     return { isFolded, unfold, statusOf, showStatus, close, rejoinAll };
 })();
 window.CalGuard = CalGuard;
-;(window.__RPV=window.__RPV||{})['cal-guard.js']='1.0.4';
+;(window.__RPV=window.__RPV||{})['cal-guard.js']='1.1.0';

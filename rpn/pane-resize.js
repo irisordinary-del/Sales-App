@@ -78,4 +78,4 @@ const PaneResize = (() => {
     return { reset() { w = 0; write(0); apply(); }, get width() { return w; } };
 })();
 window.PaneResize = PaneResize;
-;(window.__RPV=window.__RPV||{})['pane-resize.js']='1.0.4';
+;(window.__RPV=window.__RPV||{})['pane-resize.js']='1.1.0';

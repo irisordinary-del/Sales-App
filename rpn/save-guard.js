@@ -105,4 +105,4 @@ const SaveGuard = (() => {
     };
 })();
 window.SaveGuard = SaveGuard;
-;(window.__RPV=window.__RPV||{})['save-guard.js']='1.0.4';
+;(window.__RPV=window.__RPV||{})['save-guard.js']='1.1.0';

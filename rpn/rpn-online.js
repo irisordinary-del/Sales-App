@@ -73,6 +73,47 @@
         };
     };
 
+    // ✅ NEW (2026-12-16) RPN V1.1.0 "🔄 Sync Cust Master" (Month.applySync) ไม่ผ่าน SysImport.run จึงไม่โดนตัวกันข้างบน —
+    // ไฟล์ Master ไม่มี Distributor Code → ดูเลขศูนย์จาก 3 ตัวแรกของ Salesman Code เทียบกับสายในแผน
+    // + ร้านในแผนแทบไม่มีในไฟล์เลย = น่าจะผิดไฟล์
+    const syncWarning = (d) => {
+        const pre = (c) => (/^(\d{3})[A-Z]/i.exec(String(c || '').trim()) || [])[1] || '';
+        const routes = (State.db && State.db.routes) || {};
+        const mine = new Set(Object.keys(routes).filter(r => r !== UNASSIGNED).map(pre).filter(Boolean));
+        if (!mine.size && /^\d{3}$/.test(window.CENTER_ID || '')) mine.add(window.CENTER_ID);
+        if (!mine.size || !d || !d.master) return '';
+        const here = [...mine].sort().join(' / ');
+        const n = {}; let known = 0, other = 0;
+        d.master.forEach(g => { const c = pre(g.sales); if (!c) return; known++; n[c] = (n[c] || 0) + 1; if (!mine.has(c)) other++; });
+        const top = Object.keys(n).sort((a, b) => n[b] - n[a])[0] || '';
+        const out = [];
+        if (known && other > known / 2) out.push(`ไฟล์นี้ดูเป็นของศูนย์ ${top}\nแต่ตอนนี้เปิดแผนของศูนย์ ${here} อยู่`);
+        const addN = (d.on && d.on.add) ? d.add.filter(g => { const c = pre(g.sales); return c && !mine.has(c); }).length : 0;
+        if (addN) out.push(`มีร้านของศูนย์อื่น ${addN.toLocaleString()} ร้าน ที่จะถูกใส่กองรอจัดสายของศูนย์ ${here}`);
+        const eN = (d.on && d.on.e && d.e && d.e.routes) ? Object.keys(d.e.routes).filter(r => pre(r) && !mine.has(pre(r))).length : 0;
+        if (eN) out.push(`มีสาย E ของศูนย์อื่น ${eN} สาย`);
+        const ids = new Set();
+        Object.keys(routes).forEach(r => { if (r !== UNASSIGNED) (routes[r] || []).forEach(x => { if (x && !x.inactive) ids.add(String(x.id)); }); });
+        let hit = 0; ids.forEach(id => { if (d.master.has(id)) hit++; });
+        if (ids.size >= 20 && hit < ids.size * 0.2) out.push(`ร้านในแผน ${ids.size.toLocaleString()} ร้าน เจอในไฟล์แค่ ${hit.toLocaleString()} ร้าน`);
+        return out.join('\n\n');
+    };
+    const wireSync = () => {
+        if (!window.Month || typeof Month.applySync !== 'function' || Month.applySync._onlineWired) return;
+        const orig = Month.applySync;
+        Month.applySync = async function () {
+            const d = Month._sync;
+            const why = syncWarning(d);
+            if (why) {
+                const ok = await new Promise(r => UI.showConfirm(`⚠️ ตรวจไฟล์ก่อน Sync\n\n${why}\n\n` +
+                    'กด "ยืนยัน" = Sync เข้าแผนจริงที่เปิดอยู่ · ถ้าเลือกไฟล์ผิดให้กด "ยกเลิก"', () => r(true), () => r(false)));
+                if (!ok || Month._sync !== d) return;
+            }
+            return orig.apply(this, arguments);
+        };
+        Month.applySync._onlineWired = true;
+    };
+
     // ── 3) โหมดฝังในหน้า admin ────────────────────────────────────────────
     if (window.RPN_EMBED) {
         const css = document.createElement('style');
@@ -767,6 +808,70 @@
         return { ok: true, restored: r.restored, skipped: r.skipped };
     };
 
+    // ✅ NEW (2026-12-16) กันสร้างเดือนทับแผนจริง (RPN V1.0.6+)
+    // App._planShellInfo ของ RPN อ่านรายชื่อสายไม่สำเร็จ = นับได้ 0 สาย = ถือเป็น "เปลือก" → createPlan คัดลอกเดือนอื่นทับแผนจริงทั้งเดือน
+    // (ออฟไลน์ไม่เกิด แต่ออนไลน์เน็ตสะดุดครั้งเดียวก็เกิดได้) → อ่านจาก server เท่านั้น อ่านไม่ได้ = โยน error ให้หยุด
+    // และถ้าเดือนนั้นเป็นแผนจริง ไม่เรียก createPlan เลย แค่เปิดให้ดู — month.js ครอบ createPlan แล้วล้าง CY ของเดือนที่เปิดอยู่
+    // โดยไม่เช็คว่าเพิ่งสร้างจริงไหม (เลข CY ของแผนจริงหายหมด)
+    const fromServer = (ref) => Promise.race([
+        ref.get({ source: 'server' }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('อ่านข้อมูลจาก server ไม่สำเร็จ (เน็ตช้าหรือหลุด)')), 20000)),
+    ]);
+    const shellInfo = async (ym) => {
+        const [snap, rs] = await Promise.all([fromServer(App.planRef(ym)), fromServer(App.planRoutesCol(ym))]);
+        const overrides = {}; let storeRoutes = 0;
+        rs.docs.forEach(d => {
+            const v = d.data() || {};
+            if ((v.stores || []).length) storeRoutes++;
+            if (v.calendarOverride && typeof v.calendarOverride === 'object') overrides[d.id] = v.calendarOverride;
+        });
+        return { exists: snap.exists, isShell: storeRoutes === 0, storeRoutes,
+                 calendarConfig: (snap.exists && snap.data().calendarConfig) || null, overrides };
+    };
+    /** 'none' = ยังไม่มีเดือนนี้ · 'shell' = มีแต่ปฏิทิน · 'real' = มีร้านแล้ว · อ่าน server ไม่ได้ = throw */
+    const planState = async (ym) => { const i = await shellInfo(ym); return !i.isShell ? 'real' : i.exists ? 'shell' : 'none'; };
+    let copyWired = false;
+    const wireCreateGuard = () => {
+        // ต้องอยู่ชั้นนอกสุด (นอกตัวครอบของ month.js และ wireCopy) — รอให้ครอบครบก่อน
+        if (!copyWired) return false;
+        if (typeof App === 'undefined' || typeof PlanUI === 'undefined' || !App.createPlan || !App.createPlan._monthWrapped) return false;
+        if (App.createPlan._guarded) return true;
+        if (App._planShellInfo) App._planShellInfo = shellInfo;
+        const orig = App.createPlan;
+        const stop = (e) => {
+            console.warn('[createGuard]', e);
+            try { UI.hideLoader(); UI.showErrorToast('⛔ ยังไม่สร้างเดือน — ตรวจไม่ได้ว่าเดือนนั้นมีแผนอยู่แล้วหรือไม่ เช็คเน็ตแล้วลองใหม่'); } catch (x) {}
+        };
+        const fn = async function (ym) {
+            if (!ym) return;
+            let st;
+            try { st = await planState(ym); } catch (e) { return stop(e); }
+            if (st === 'real') {
+                try {
+                    const c = await fromServer(App.dbRef);
+                    const list = ((c.exists && c.data().planList) || []).slice();
+                    if (!list.includes(ym)) {                                     // แผนจริงที่หลุดจากรายการเดือน (RPN V1.0.5) — นำกลับมา
+                        const planList = [...list, ym].sort().reverse();
+                        await App.dbRef.set({ planList }, { merge: true });
+                        State.db.planList = planList;
+                    }
+                    PlanUI.refresh();
+                    await App.switchPlan(ym);
+                    UI.showErrorToast(`⚠️ Plan ${App.ymToLabel(ym)} มีอยู่แล้ว — เปิดให้ดู ไม่ได้สร้างทับ`);
+                } catch (e) { stop(e); }
+                return;
+            }
+            return orig.apply(this, arguments);
+        };
+        fn._guarded = fn._monthWrapped = fn._dayOffWrapped = true;
+        App.createPlan = fn;
+        ['openCreatePlan', 'doCreatePlan'].forEach(n => {                         // ทั้งคู่อ่านหา "แผนจริงล่าสุด" ก่อน — อ่านไม่ได้ต้องบอกผู้ใช้
+            const o = PlanUI[n];
+            if (typeof o === 'function') PlanUI[n] = async function () { try { return await o.apply(this, arguments); } catch (e) { stop(e); } };
+        });
+        return true;
+    };
+
     // คัดลอกแผนไปเดือนใหม่ (App.createPlan ของ RPN คัดลอก stores ทั้งก้อน) → การแบ่งร้านเพราะเซลหยุดของเดือนต้นทาง
     // จะติดไปทั้งเดือนใหม่ (วันนั้นว่าง ร้านค้างอยู่วันข้างเคียง) → ถามแล้วคืนร้านกลับวันเดิมในเดือนใหม่ให้
     // (รายการ dayOffs ไม่ถูกคัดลอกไป — createPlan เขียนแค่ stores; เดือนต้นทางไม่ถูกแตะ)
@@ -775,9 +880,12 @@
         if (App.createPlan._dayOffWrapped) return true;
         const orig = App.createPlan;
         const fn = async function (ym, srcOverride) {
-            const src = srcOverride || App._currentPlanYM;
-            let existed = true;
-            try { existed = (await App.planRef(ym).get({ source: 'server' })).exists; } catch (e) {}
+            // ✅ (2026-12-16) RPN V1.0.6: เดือน "เปลือก" (ตั้งปฏิทินล่วงหน้า ยังไม่มีร้าน) สร้างต่อได้ — นับเป็นเดือนใหม่ ต้องถามคืนร้านด้วย
+            let existed = true, src = srcOverride || App._currentPlanYM;
+            try {
+                existed = (await planState(ym)) === 'real';
+                if (src === ym && App._latestRealPlan) src = await App._latestRealPlan(ym);   // เดียวกับที่ createPlan เลือกต้นทาง
+            } catch (e) {}
             const recs = [];
             if (!existed && src) {
                 try {
@@ -787,7 +895,11 @@
             }
             const r = await orig.apply(this, arguments);
             if (existed || !recs.length) return r;
-            try { if (!(await App.planRef(ym).get({ source: 'server' })).exists) return r; } catch (e) { return r; }
+            // สร้างสำเร็จจริงไหม (เดือนเปลือกมีเอกสารอยู่ก่อนแล้ว จึงดู copiedFrom ไม่ใช่แค่ว่ามีเอกสาร)
+            try {
+                const made = await App.planRef(ym).get({ source: 'server' });
+                if (!made.exists || made.data().copiedFrom !== src) return r;
+            } catch (e) { return r; }
             const lines = recs.map(x => `• ${x.route} ${x.rec.date} (${x.rec.day} · ${x.rec.moves.length} ร้าน)`).join('\n');
             if (!confirm(`แผนต้นทาง (${src}) มีการแบ่งร้านเพราะเซลหยุด ${recs.length} รายการ:\n${lines}\n\n` +
                 `คืนร้านกลับวันเดิมในแผนใหม่ (${ym}) เลยไหม?\nแนะนำ "ตกลง" — เซลหยุดเป็นเรื่องของเดือนนั้นเท่านั้น (แผนเดือนต้นทางไม่เปลี่ยน)`)) return r;
@@ -810,7 +922,9 @@
             return r;
         };
         fn._dayOffWrapped = true;
+        fn._monthWrapped = orig._monthWrapped;                                    // month.js ครอบไปก่อนแล้ว — บอกไว้กันครอบซ้ำ (ล้าง CY สองรอบ)
         App.createPlan = fn;
+        copyWired = true;
         return true;
     };
 
@@ -1174,7 +1288,9 @@
         setTimeout(() => tryCopy(0), 1500);
         const tryCal = (k) => { if (!wireCal() && k < 40) setTimeout(() => tryCal(k + 1), 500); };
         setTimeout(() => tryCal(0), 1500);
-        [0, 400, 1600, 3000].forEach(t => setTimeout(wireImport, t));
+        [0, 400, 1600, 3000].forEach(t => setTimeout(() => { wireImport(); wireSync(); }, t));
+        const tryGuard = (k) => { if (!wireCreateGuard() && k < 40) setTimeout(() => tryGuard(k + 1), 500); };
+        setTimeout(() => tryGuard(0), 1500);
         setInterval(reconcile, 4000);
         setInterval(lockBanner, 1000);
         const tryNaming = (k) => { if (!wireNaming() && k < 40) setTimeout(() => tryNaming(k + 1), 500); };
