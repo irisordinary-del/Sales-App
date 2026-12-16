@@ -279,4 +279,4 @@
     };
     document.addEventListener('DOMContentLoaded', () => setTimeout(boot, 1200));
 })();
-;(window.__RPV=window.__RPV||{})['removed.js']='1.0.4';
+;(window.__RPV=window.__RPV||{})['removed.js']='1.1.0';

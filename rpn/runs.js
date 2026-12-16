@@ -1079,7 +1079,7 @@ const Runs = (() => {
         el.innerHTML = `<div class="bg-white rounded-2xl shadow-2xl w-full flex flex-col overflow-hidden" style="max-width:520px;max-height:85vh">
             <div class="px-4 py-3 border-b bg-amber-50 flex items-center gap-2"><b class="text-sm">⚠️ ไม่เข้าเงื่อนไข CY เดียว · ${esc(route)} ${esc(tagLong(route, day) || day.replace('Day ', 'D'))}</b>
               <button onclick="Runs.closePair()" class="ml-auto w-8 h-8 rounded-full border border-gray-200 text-gray-500 hover:bg-gray-100 font-bold">✕</button></div>
-            <div class="overflow-auto p-3">${body || '<div class="text-xs text-gray-500">ไม่มีรายการแล้ว — ตลาดนี้เข้าเงื่อนไขแล้ว</div>'}</div></div>`;
+            <div class="overflow-auto p-3" style="overflow:auto;min-height:0;flex:1 1 auto">${body || '<div class="text-xs text-gray-500">ไม่มีรายการแล้ว — ตลาดนี้เข้าเงื่อนไขแล้ว</div>'}</div></div>`;
         document.body.appendChild(el);
     };
     /** ให้ลำดับคิวของครั้ง b เรียงตามครั้ง a (ใช้เลขคิวของ a) — เฉพาะกรณีร้านครบเท่ากัน */
@@ -1365,4 +1365,4 @@ window.Runs = Runs;
     };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(go, 0)); else setTimeout(go, 0);
 })();
-;(window.__RPV=window.__RPV||{})['runs.js']='1.0.4';
+;(window.__RPV=window.__RPV||{})['runs.js']='1.1.0';

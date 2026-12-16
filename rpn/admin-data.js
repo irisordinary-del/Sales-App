@@ -430,11 +430,42 @@ const App = {
         UI.render();
     },
 
+    // V1.0.6: ตรวจว่าเอกสารเดือนเป็น "เปลือก" (มีแต่ปฏิทินที่ตั้งล่วงหน้า ยังไม่มีร้าน) หรือ Plan จริง
+    _planShellInfo: async (ym, snap) => {
+        snap = snap || await App.planRef(ym).get();
+        const data = snap.exists ? (snap.data() || {}) : {};
+        const overrides = {}; let storeRoutes = 0;
+        try {
+            const rs = await App.planRoutesCol(ym).get();
+            (rs.docs || []).forEach(d => {
+                const v = d.data() || {};
+                if ((v.stores || []).length) storeRoutes++;
+                if (v.calendarOverride && typeof v.calendarOverride === 'object') overrides[d.id] = v.calendarOverride;
+            });
+        } catch (e) { console.warn('_planShellInfo', e); }
+        return { exists: snap.exists, isShell: !snap.exists || storeRoutes === 0, storeRoutes,
+                 calendarConfig: data.calendarConfig || null, overrides };
+    },
+    // V1.0.6: Plan จริงล่าสุด (มีร้าน) ที่ไม่ใช่เดือน exceptYM — ใช้เป็นต้นทางคัดลอก
+    _latestRealPlan: async (exceptYM) => {
+        const list = (State.db.planList || []).slice().sort().reverse();
+        for (const p of list) {
+            if (p === exceptYM) continue;
+            const info = await App._planShellInfo(p);
+            if (!info.isShell) return p;
+        }
+        return App._currentPlanYM !== exceptYM ? App._currentPlanYM : null;
+    },
+
     // ─── Switch plan (แค่ "ดู/แก้ไข" ฝั่งแอดมิน — ไม่กระทบ Sales) ──────────
     switchPlan: async (ym) => {
         if (App._currentPlanYM === ym) return;
         State.localActiveRoute = localStorage.getItem(`last_route_${ym}`) || '';
         await App._loadPlan(ym);
+        // V1.0.6: เดือนที่ยังไม่มีร้าน (เปลือกจากการตั้งปฏิทินล่วงหน้า) — _loadPlan เด้งไปเดือนอื่น ให้บอกผู้ใช้ชัด ๆ
+        if (App._currentPlanYM !== ym) {
+            setTimeout(() => UI.showErrorToast(`⚠️ ${App.ymToLabel(ym)} ยังไม่มีร้าน (มีแค่ปฏิทินที่ตั้งไว้ล่วงหน้า) — กด "+ เพิ่มเดือน" แล้วเลือก ${App.ymToLabel(ym)} เพื่อสร้าง Plan`), 300);
+        }
         // ✅ BUGFIX: เดิมเขียน currentPlanYM ลง centerDoc ทันทีทุกครั้งที่แอดมินสลับดูเดือน
         // ทำให้ Sales ทุกคนเห็นเดือนเปลี่ยนตามไปด้วยทั้งที่แอดมินแค่ "ดู" ไม่ได้ตั้งใจให้ live
         // ตอนนี้แยกออกมา — ต้องกดปุ่ม "ตั้งเป็นเดือนที่ใช้งานจริง" (App.publishPlan) เท่านั้นถึงจะมีผลกับ Sales
@@ -473,14 +504,32 @@ const App = {
         UI.showLoader(`กำลังสร้าง Plan ${App.ymToLabel(ym)}...`, '');
         try {
             const existing = await App.planRef(ym).get();
+            // V1.0.6 (18 พ.ย. 2569): Plan "เปลือก" = เอกสารเดือนที่เกิดจากการตั้งปฏิทินล่วงหน้า (ปุ่ม ◀ ▶ ในหน้าตั้งค่าปฏิทิน)
+            //   มีแค่ปฏิทินศูนย์/ปฏิทินเฉพาะสาย แต่ยังไม่มีร้านเลย → เดิมถูกนับว่า "มีอยู่แล้ว" สร้างไม่ได้ และเลือกดูก็เด้งกลับเดือนอื่น
+            //   ตอนนี้: เปลือก = สร้างต่อได้ตามปกติ (คัดลอกร้านจากเดือนต้นทาง) โดยเก็บปฏิทินที่ตั้งไว้ล่วงหน้าไว้ · Plan จริง = เปิดเดือนนั้นให้
+            let shell = null;
             if (existing.exists) {
-                UI.hideLoader();
-                UI.showErrorToast(`⚠️ Plan ${App.ymToLabel(ym)} มีอยู่แล้วครับ`);
-                return;
+                const info = await App._planShellInfo(ym, existing);
+                if (!info.isShell) {
+                    UI.hideLoader();
+                    const curDoc0  = await App.dbRef.get();
+                    const liveList = ((curDoc0.exists ? curDoc0.data() : {}).planList || []).slice();
+                    if (!liveList.includes(ym)) {
+                        const planList = [...new Set([...liveList, ym])].sort().reverse();
+                        await App.dbRef.set({ planList }, { merge: true });
+                        State.db.planList = planList;
+                    }
+                    PlanUI.refresh();
+                    await App.switchPlan(ym);
+                    UI.showErrorToast(`⚠️ Plan ${App.ymToLabel(ym)} มีอยู่แล้ว (${info.storeRoutes} สายมีร้าน) — เปิดให้ดูแล้ว`);
+                    return;
+                }
+                shell = info;
             }
 
             // Copy จาก plan ปัจจุบัน
-            const srcYM   = srcYMOverride || App._currentPlanYM;
+            let srcYM     = srcYMOverride || App._currentPlanYM;
+            if (srcYM === ym) srcYM = await App._latestRealPlan(ym);   // V1.0.6: ห้ามคัดลอกจากเปลือกของตัวเอง
             const srcData = srcYM ? (await App.planRef(srcYM).get()) : null;
             const srcMeta = srcData?.exists ? srcData.data() : {};
             const copyRouteList = srcMeta.routeList || State.db.routeList || [];
@@ -514,7 +563,8 @@ const App = {
             }
             return copyCalendarConfig;
             };
-            const copyCalendarConfig = carryCal(srcMeta.calendarConfig || null);
+            // V1.0.6: ถ้าตั้งปฏิทินของเดือนนี้ไว้ล่วงหน้าแล้ว (เปลือก) ใช้ของที่ตั้งไว้ ไม่เอาของเดือนต้นทางมาทับ
+            const copyCalendarConfig = (shell && shell.calendarConfig) ? shell.calendarConfig : carryCal(srcMeta.calendarConfig || null);
 
             await App.planRef(ym).set({
                 routeList:     copyRouteList,
@@ -537,8 +587,10 @@ const App = {
                     //   (ไม่งั้นตั้งปฏิทินศูนย์เดือนใหม่เป็นรอบ 12 แล้วทุกสายยังติดรอบ 24 ของไฟล์)
                     const ov = rd.exists ? (rd.data() || {}).calendarOverride : null;
                     const keepOv = ov && typeof ov === 'object' && ov.source !== 'import' ? carryCal(ov) : null;
-                    if (keepOv) carried++;
-                    const payload = { stores, calendarOverride: keepOv || firebase.firestore.FieldValue.delete() };
+                    // V1.0.6: สายที่ตั้งปฏิทินเฉพาะสายของเดือนนี้ไว้ล่วงหน้าแล้ว — ไม่แตะ (เขียนแค่ร้าน)
+                    const preset = shell && shell.overrides[name];
+                    if (keepOv && !preset) carried++;
+                    const payload = preset ? { stores } : { stores, calendarOverride: keepOv || firebase.firestore.FieldValue.delete() };
                     // ✅ BUGFIX (2026-08-29): เพิ่ม merge:true ให้ปลอดภัยไว้ก่อน เผื่อ ym ปลายทาง
                     // มีเอกสารอยู่แล้วบางส่วน (เช่น รันซ้ำ) — กันเขียนทับ field อื่นที่อาจมีอยู่แล้ว
                     await App.planRoutesCol(ym).doc(name).set(payload, { merge: true });
@@ -553,7 +605,7 @@ const App = {
 
             State.db.planList = planList;
             UI.hideLoader();
-            UI.showSaveToast(`✅ สร้าง Plan ${App.ymToLabel(ym)} เรียบร้อย` + (carried ? ` · คัดลอกปฏิทินเฉพาะสาย ${carried} สาย (ล้างวันหยุดเฉพาะกิจแล้ว — ตรวจวันหยุดของเดือนใหม่ด้วย)` : '') + ` (ยังไม่ live — Sales ยังไม่เห็น จนกว่าจะกด "ตั้งเป็นเดือนที่ใช้งานจริง")`);
+            UI.showSaveToast(`✅ สร้าง Plan ${App.ymToLabel(ym)} เรียบร้อย` + (shell ? ` · ใช้ปฏิทินที่ตั้งไว้ล่วงหน้า${shell.calendarConfig ? ' (ทั้งศูนย์)' : ''}${Object.keys(shell.overrides).length ? ` + เฉพาะสาย ${Object.keys(shell.overrides).length} สาย` : ''}` : '') + (carried ? ` · คัดลอกปฏิทินเฉพาะสาย ${carried} สาย (ล้างวันหยุดเฉพาะกิจแล้ว — ตรวจวันหยุดของเดือนใหม่ด้วย)` : '') + ` (ยังไม่ live — Sales ยังไม่เห็น จนกว่าจะกด "ตั้งเป็นเดือนที่ใช้งานจริง")`);
             PlanUI.refresh();
 
             // switch ไปที่ plan ใหม่ (แค่มุมมองแอดมิน — ไม่กระทบ Sales จนกว่าจะ publish)
@@ -1176,15 +1228,17 @@ const PlanUI = {
     },
 
     // เปิด modal เพิ่มเดือนใหม่
-    openCreatePlan: () => {
+    openCreatePlan: async () => {
         const sel = document.getElementById('plan-month-select');
         if (sel) {
+            // V1.0.6: นับจาก Plan จริงล่าสุด (มีร้าน) — เดือนที่เป็นเปลือก (ตั้งปฏิทินไว้ล่วงหน้า) ยังเลือกสร้างได้
+            const realLatest = await App._latestRealPlan(null);
             // ✅ FIX: เดิมอิงจาก "วันนี้จริง" เสมอ (+3 เดือน) ทำให้หน้าต่างเลือกเดือนขยับตาม
             // วันปฏิทินจริงเท่านั้น ไม่เกี่ยวกับว่ามี Plan อยู่แล้วถึงเดือนไหน — พอมี Plan ล่วงหน้า
             // ไปไกลกว่านั้นแล้ว กลับเพิ่มเดือนถัดไปอีกไม่ได้ (ต้องรอให้วันจริงเลื่อนมาถึงก่อน)
             // เปลี่ยนเป็นอิงจาก Plan ล่าสุดที่มีอยู่แล้ว (planList[0], เรียงล่าสุดไว้หน้าสุดอยู่แล้ว)
             // แล้วเสนอ 3 เดือนถัดจากนั้นแทน — ถ้ายังไม่มี Plan เลย (ศูนย์ใหม่) fallback ไปใช้วันนี้จริง
-            const latestYM = (State.db.planList && State.db.planList[0]) || null;
+            const latestYM = realLatest || null;
             let baseYear, baseMonth; // baseMonth เป็น 0-indexed
             if (latestYM) {
                 const [y, m] = latestYM.split('_').map(Number);
@@ -1200,6 +1254,14 @@ const PlanUI = {
                 const lbl  = App.ymToLabel(ym);
                 months.push({ ym, lbl });
             }
+            // V1.0.6: เดือนในรายการที่ยังเป็นเปลือก (หลัง Plan จริงล่าสุด) ให้เลือกสร้างได้ด้วย
+            for (const p of (State.db.planList || [])) {
+                if (latestYM && p <= latestYM) continue;
+                if (months.some(x => x.ym === p)) continue;
+                const info = await App._planShellInfo(p);
+                if (info.isShell) months.push({ ym: p, lbl: App.ymToLabel(p) + ' (ตั้งปฏิทินไว้แล้ว)' });
+            }
+            months.sort((a, b) => a.ym.localeCompare(b.ym));
             sel.innerHTML = months.map(({ym,lbl}) => `<option value="${ym}">${lbl}</option>`).join('');
         }
         document.getElementById('create-plan-modal')?.classList.remove('hidden');
@@ -1211,7 +1273,7 @@ const PlanUI = {
         if (!ym) return;
         // ✅ FIX: ต้อง copy จาก "Plan ล่าสุดที่มีอยู่แล้ว" เสมอ (ฐานเดียวกับที่ dropdown ใช้คำนวณ
         // ตัวเลือกเดือน) ไม่ใช่เดือนที่แอดมินบังเอิญเปิดดูอยู่ตอนนี้ — กันข้อมูลเพี้ยนถ้าสองอย่างไม่ตรงกัน
-        const latestYM = (State.db.planList && State.db.planList[0]) || App._currentPlanYM;
+        const latestYM = (await App._latestRealPlan(ym)) || App._currentPlanYM;   // V1.0.6: ต้นทาง = Plan จริงล่าสุด (ไม่ใช่เปลือก)
         await App.createPlan(ym, latestYM);
     },
 
@@ -1310,4 +1372,4 @@ const StoreTrans = {
 };
 
 console.log('✅ admin-data v3 (plans system) loaded');
-;(window.__RPV=window.__RPV||{})['admin-data.js']='1.0.4';
+;(window.__RPV=window.__RPV||{})['admin-data.js']='1.1.0';

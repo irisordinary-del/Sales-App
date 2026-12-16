@@ -283,4 +283,4 @@
 
     document.addEventListener('DOMContentLoaded', () => { setTimeout(wire, 500); setTimeout(wireLasso, 800); });
 })();
-;(window.__RPV=window.__RPV||{})['ux-fix.js']='1.0.4';
+;(window.__RPV=window.__RPV||{})['ux-fix.js']='1.1.0';

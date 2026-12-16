@@ -86,6 +86,13 @@ const RoadDist = (() => {
         ready = true; hit = 0; miss = 0;
     }
 
+    // V1.1.0: ร้านที่ Sync Cust Master ย้ายพิกัดหลังสร้างตารางระยะ (geoAt ใหม่กว่า built) → ใช้ระยะประมาณแทนค่าในตาราง
+    function moved(s) {
+        if (!s || !s.geoAt || !head) return false;
+        const built = String(head.built || '').replace(' ', 'T');
+        return !built || String(s.geoAt).slice(0, 16) > built.slice(0, 16);
+    }
+
     // ── ค้นระยะจากตาราง (คืน null ถ้าไม่มีคู่นี้) ─────────────────────────
     function lookup(i, j) {
         let lo = ptr[i], hi = ptr[i + 1] - 1;
@@ -140,7 +147,7 @@ const RoadDist = (() => {
         /** ระยะระหว่างร้าน 2 ร้าน หน่วยเมตร */
         m(a, b) {
             if (ready) {
-                const i = idx.get(a.code || a.id), j = idx.get(b.code || b.id);
+                const i = moved(a) ? undefined : idx.get(a.code || a.id), j = moved(b) ? undefined : idx.get(b.code || b.id);
                 if (i !== undefined && j !== undefined && i !== j) {
                     let v = lookup(i, j);
                     if (v === null) v = lookup(j, i);       // เผื่อเก็บไว้ข้างเดียว
@@ -157,7 +164,7 @@ const RoadDist = (() => {
         /** เหมือน m() แต่บอกด้วยว่าได้มาจากตารางถนนจริง (exact) หรือประมาณจากเส้นตรง */
         mx(a, b) {
             if (ready) {
-                const i = idx.get(a.code || a.id), j = idx.get(b.code || b.id);
+                const i = moved(a) ? undefined : idx.get(a.code || a.id), j = moved(b) ? undefined : idx.get(b.code || b.id);
                 if (i !== undefined && j !== undefined && i !== j) {
                     let v = lookup(i, j);
                     if (v === null) v = lookup(j, i);
@@ -260,4 +267,4 @@ const RoadDist = (() => {
     document.addEventListener('DOMContentLoaded', () => { R.init(); });
     return R;
 })();
-;(window.__RPV=window.__RPV||{})['road-dist.js']='1.0.4';
+;(window.__RPV=window.__RPV||{})['road-dist.js']='1.1.0';

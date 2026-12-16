@@ -253,10 +253,10 @@ const SuggestDay = (() => {
         el.style.zIndex = '9996';
         el.onclick = (e) => { if (e.target === el) closeAll(); };
         el.innerHTML = `<div class="bg-white rounded-2xl shadow-2xl w-full flex flex-col overflow-hidden" style="max-width:860px;max-height:88vh">
-          <div class="px-4 py-3 border-b flex items-center gap-2" style="background:#eef2ff"><b class="text-sm">💡 จัดร้านรอจัดวันตามคำแนะนำ</b>
+          <div class="px-4 py-3 border-b flex items-center gap-2" style="background:#eef2ff;flex-shrink:0"><b class="text-sm">💡 จัดร้านรอจัดวันตามคำแนะนำ</b>
             <span class="text-xs text-gray-500">ศูนย์ ${esc(window.CENTER_ID || '')} · ${nRt} สาย · ${rows.length} ร้าน</span>
             <button onclick="SuggestDay.closeAll()" class="ml-auto w-8 h-8 rounded-full border border-gray-200 text-gray-500 hover:bg-gray-100 font-bold">✕</button></div>
-          <div class="overflow-auto px-4 py-2">
+          <div class="overflow-auto px-4 py-2" style="overflow:auto;min-height:0;flex:1 1 auto">
             <p class="text-[11px] text-gray-500 mb-1">ติ๊กออกร้านที่ไม่ต้องการ หรือเปลี่ยนตลาดในช่อง "จัดลง" ก่อนยืนยัน · ระยะ${(typeof RoadDist !== 'undefined' && RoadDist.ready) ? 'ใช้ตารางระยะถนน (ร้านที่ไม่อยู่ในตาราง = ประมาณจากเส้นตรง)' : 'เป็นเส้นตรง (ยังไม่ได้โหลดตารางระยะถนน)'}</p>
             <table class="w-full text-xs">
               <tr class="text-gray-500 text-left border-b"><th class="py-1"></th><th class="pr-2">สาย</th><th class="pr-2">ร้าน</th><th class="pr-2">จัดลง</th><th class="pr-2">วันที่</th><th class="pr-2 text-right">ระยะเพิ่ม</th><th class="pr-2 text-right">คิว</th><th class="pr-2 text-right">ร้านในตลาด</th><th>หมายเหตุ</th></tr>
@@ -278,7 +278,7 @@ const SuggestDay = (() => {
               }).join('')}
             </table>
           </div>
-          <div class="px-4 py-3 border-t flex items-center gap-2">
+          <div class="px-4 py-3 border-t flex items-center gap-2" style="flex-shrink:0">
             <span class="text-xs text-gray-600">เลือก ${sel.length} ร้าน · ระยะรวมเพิ่ม ${tot.toFixed(1)} กม./รอบ</span>
             <button onclick="SuggestDay.closeAll()" class="ml-auto px-4 py-2 rounded-xl border border-gray-200 text-sm font-bold">ยกเลิก</button>
             <button onclick="SuggestDay.applyAll()" ${sel.length ? '' : 'disabled'} class="px-4 py-2 rounded-xl text-sm font-black ${sel.length ? 'bg-indigo-600 text-white' : 'bg-gray-200 text-gray-400'}">✅ จัดลงวัน ${sel.length} ร้าน</button>
@@ -322,4 +322,4 @@ const SuggestDay = (() => {
     };
 })();
 window.SuggestDay = SuggestDay;
-;(window.__RPV=window.__RPV||{})['suggest-day.js']='1.0.4';
+;(window.__RPV=window.__RPV||{})['suggest-day.js']='1.1.0';

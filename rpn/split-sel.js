@@ -278,7 +278,15 @@
         const im = impact(p);
         const changed = im.moveRoute + im.moveDay;
         if (!changed) return UI.showErrorToast('ℹ️ ทุกร้านอยู่ที่สาย/วันเดิมอยู่แล้ว — ไม่มีอะไรต้องเปลี่ยน (ใช้ "Assign ใหม่" หรือแก้ปลายทางรายก้อนก่อน)');
-        const dest = p.groups.map((g, i) => `  ก้อน ${i + 1}: ${g.mem.length} ร้าน → ${g.route} ${dayName(g.day)}`).join('\n');
+        let dest;
+        if (p.groups.length <= 12) dest = p.groups.map((g, i) => `  ก้อน ${i + 1}: ${g.mem.length} ร้าน → ${g.route} ${dayName(g.day)}`).join('\n');
+        else {   // V1.1.0: ก้อนเยอะ → สรุปต่อสาย ไม่ให้หน้าต่างยืนยันยาวเกินจอ
+            const by = new Map();
+            p.groups.forEach(g => { const o = by.get(g.route) || { k: 0, n: 0 }; o.k++; o.n += g.mem.length; by.set(g.route, o); });
+            dest = [...by.entries()].sort((a, b) => a[0].localeCompare(b[0], 'th', { numeric: true }))
+                .map(([r, o]) => `  ${r}: ${o.k} ก้อน · ${o.n.toLocaleString()} ร้าน`).join('\n')
+                + `\n  (รวม ${p.groups.length} ก้อน — ดูวันของแต่ละก้อนในตาราง "ผลที่เสนอ")`;
+        }
         const src = [...im.from.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6)
             .map(([k, v]) => `  ${k}: ${v} ร้าน`).join('\n') + (im.from.size > 6 ? `\n  …อีก ${im.from.size - 6} ที่` : '');
         const msg = `จะย้าย ${changed.toLocaleString()} ร้าน (เปลี่ยนสาย ${im.moveRoute} · เปลี่ยนวันในสายเดิม ${im.moveDay})`
@@ -550,4 +558,4 @@
     };
     document.addEventListener('DOMContentLoaded', () => setTimeout(boot, 700));
 })();
-;(window.__RPV=window.__RPV||{})['split-sel.js']='1.0.4';
+;(window.__RPV=window.__RPV||{})['split-sel.js']='1.1.0';

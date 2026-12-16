@@ -29,7 +29,7 @@
             s += x.id + '|' + ((x.days || []).join(',')) + '|';
             const q = x.seqs;
             if (q) for (const k in q) s += k + q[k] + ',';
-            s += (x.inactive ? 'I' : '') + (x.cy || '') + '|' + (x.marketName || '') + ';';   // V0.9.0: ชื่อตลาดย้อนกลับได้
+            s += (x.inactive ? 'I' : '') + (x.cy || '') + '|' + (x.marketName || '') + '|' + (x.lat || '') + ',' + (x.lng || '') + ';';   // V0.9.0: ชื่อตลาดย้อนกลับได้ · V1.1.0: พิกัด (Sync ย้ายหมุด)
         }
         return s;
     };
@@ -248,4 +248,4 @@
 
     document.addEventListener('DOMContentLoaded', () => setTimeout(boot, 600));
 })();
-;(window.__RPV=window.__RPV||{})['history.js']='1.0.4';
+;(window.__RPV=window.__RPV||{})['history.js']='1.1.0';

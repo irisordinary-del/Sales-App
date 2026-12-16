@@ -1,6 +1,6 @@
 # rpn/ — RPN ฉบับออนไลน์ · คู่มือรับเวอร์ชันใหม่จากส่วนกลาง
 
-> อัปเดตล่าสุด 2026-11-18 · เวอร์ชัน RPN ที่ฝังอยู่ตอนนี้: **V1.0.4** (`rpn/VERSION`, แพ็กเกจ "RoutePlanner 402") · หน้าหลัก = `rpn/RoutePlanner.html` (ชื่อคงที่ ไม่ตามเลขเวอร์ชัน)
+> อัปเดตล่าสุด 2026-12-16 · เวอร์ชัน RPN ที่ฝังอยู่ตอนนี้: **V1.1.0** (`rpn/VERSION`, แพ็กเกจ "RoutePlanner 402") · หน้าหลัก = `rpn/RoutePlanner.html` (ชื่อคงที่ ไม่ตามเลขเวอร์ชัน)
 
 **RPN** (V0 ช่วง Pre-Launch → V1 ใช้งานจริงตั้งแต่ 16 ต.ค. 2569) คือโปรแกรมวางแผนที่ส่วนกลางพัฒนาต่อจากหน้า admin เดิมของเรา ต้นฉบับรันในเครื่องและเก็บข้อมูลใน IndexedDB
 เรายกมาทั้งชุดไว้ในโฟลเดอร์นี้ แล้วต่อเข้ากับ Firestore จริง (`route-plan-71e2e`) ใช้เป็นแท็บ **วางแผนคิวงาน** และ **ภาพรวมแผน**
@@ -64,12 +64,14 @@
 | 0 | ประทับเลขเวอร์ชัน (`window.__RPV`) ให้ `auth.js` / `plan-lock.js` / `rpn-online-pre.js` / `rpn-online.js` = `AppChecks.VER` | `app-checks.js` ของ RPN (V1.0.3+) ตรวจทุก `<script src>` ว่าเวอร์ชันตรง ไม่ตรง = ขึ้นแดง "ไฟล์โปรแกรมไม่ครบ อย่าเพิ่งแก้แผน" |
 | 1 | `LocalExtras` ตัวแทน (`distCode`, `backup` ว่าง) | โมดูลอื่นของ RPN ยังเรียก แต่เราตัด `local-extras.js` ออก |
 | 2 | เตือนตอนนำเข้าไฟล์ที่รหัสศูนย์ไม่ตรงกับ `?center=` | กันนำเข้าไฟล์ผิดศูนย์ทับข้อมูลจริง |
+| 2 (`wireSync`) | เตือนก่อน `Month.applySync` (🔄 Sync Cust Master, V1.1.0) ถ้า Salesman Code ส่วนใหญ่/ร้านที่จะเพิ่ม/สาย E เป็นของศูนย์อื่น หรือร้านในแผนเจอในไฟล์ไม่ถึง 20% | ปุ่ม Sync ไม่ผ่าน `SysImport.run` |
 | 3 | โหมดฝัง (`?embed=1`) ซ่อนเมนูซ้ายของ RPN | หน้า admin มีเมนูของตัวเองอยู่แล้ว |
 | 4 | จดการเขียน Firestore (`RPNBridge.dirty`) | หน้า admin ใช้เตือนก่อนออกจากแท็บ |
 | 5 | **rpnCal** — คำนวณวันที่จริงของแต่ละ Day ส่งให้แอปเซล (รายละเอียดหัวข้อ 6) · ตัวครอบการเขียน Firestore: `aliasGuard` / `stripUndef` / Geo Tree แปลงไป-กลับ / **`fillMarket`** — บันทึกสายเมื่อไหร่ ร้านที่มีวันแต่ไม่มีชื่อตลาด (ร้านเปิดใหม่) ได้ชื่อตลาดที่ร้านอื่นในวันเดียวกันใช้มากที่สุด (ผู้ใช้ขอ 2026-10-17) | แอปเซลไม่คำนวณวันที่แบบ RPN เอง |
 | 6 | แถบแดง "ดูได้อย่างเดียว" เดือนที่ล็อก | คู่กับ `../plan-lock.js` |
 | 7 | `RPNBridge.applyReorder` — อนุมัติคำขอจัดลำดับตลาดจากแอปเซล | ดู CLAUDE.md หัวข้อ market reorder |
 | 7b | `RPNBridge.dayOffPreview` / `applyDayOff` / `restoreDayOff` + ครอบ `App.createPlan` (`wireCopy`) — เซลหยุด 1 วัน แบ่งร้านของวันนั้นไปวันทำงานก่อนหน้า/ถัดไปของสายเดียวกัน (หน้า admin เมนู "📆 เซลหยุด / แบ่งร้าน" = `DayOffUI` ใน `../index.html`) | `HolidayException` เดิมใน RPN ใช้ได้แค่โหมด weekday ทั้งศูนย์ ไม่มีปุ่มเปิด และไม่ย้ายร้านจริง (DMS ไม่เปลี่ยน) — อันนี้ย้าย `days`/`seqs` ในแผนจริง |
+| 7b (`wireCreateGuard`) | ครอบ `App.createPlan` ชั้นนอกสุด + แทน `App._planShellInfo`: อ่าน server เท่านั้น อ่านไม่ได้ = ไม่สร้าง · เดือนที่เป็นแผนจริง = แค่เปิดให้ดู ไม่เรียก `createPlan` | บัค RPN V1.0.6 ในหัวข้อ 5 |
 | 8 | ชื่อตลาด "สูตรเดิม" ในหน้าแนะนำชื่อตลาดของ RPN · V1.0.4: ตัดคำท้ายให้ไม่เกิน `RoadMaster.nameMax(สาย)` (ชื่อ Cycle ใน DMS ≤ 50 ตัวอักษร) | ผู้ใช้ขอให้เลือกสูตรเดิมของเราได้ทั้งรายวันและทั้งสาย |
 | 9 | อุดบัคหน้าตั้งค่าปฏิทิน (ติ๊กสาย / เลื่อนเดือน) — **ปิดเองเมื่อ RPN ≥ 1.0.1** (`hqFixedCal`, ส่วนกลางแก้แล้ว HQ ข1/ข2 · ครอบซ้ำ = โหลดฟอร์มสองรอบพร้อมกัน) เก็บโค้ดไว้เผื่อย้อนเวอร์ชัน | ดูหัวข้อ 5 |
 | 10 | กันบันทึกร้านของสายอื่นทับสายที่กำลังแก้ (ตัวกรองหลายสาย `MultiRoute`) — ร่วมกับ `aliasGuard` ใน §5 | บัค 402V12 พ.ย. 2026-10-16 |
@@ -101,6 +103,8 @@
 | `MarketSuggest.bulk`, `.bulkApply`, `.bulkAll`, `.use`, `.closeBulk` + element `#mk-bulk`, `mkb-s{i}`, `mkb-c{i}` | ตาราง "🗂 ทั้งสาย" + ปุ่ม "📛 สูตรเดิมทุกวัน" (§8) |
 | `CalendarAdmin.shiftMonth`, `._loadConfig`, `._ym`, `._targetRoute`, `._calUiWired` | หน้าตั้งค่าปฏิทิน (§9) |
 | `App.createPlan(ym, srcYM)` (+ ตัวครอบ `_monthWrapped` ของ `month.js`) | คัดลอกแผนแล้วคืนร้านเซลหยุดในเดือนใหม่ (§7b `wireCopy`) — ถ้าส่วนกลางเปลี่ยนวิธีคัดลอกแผน (เช่น คัดลอก field อื่นของเอกสารสายไปด้วย) ต้องเช็คว่า `dayOffs` ไม่ติดไป |
+| `App._planShellInfo`, `App._latestRealPlan`, `copiedFrom` ในเอกสารแผน, `PlanUI.openCreatePlan` / `doCreatePlan`, `createPlan._monthWrapped` | กันสร้างเดือนทับแผนจริง / รู้ว่าสร้างสำเร็จ (§7b) |
+| `Month.applySync`, `Month._sync` (`master`, `add`, `on`, `e.routes`) | เตือนไฟล์ผิดศูนย์ (§2 `wireSync`) |
 | `window.CalUI` (`tick`, `tickAll`, `refresh`, `_state`) จาก `cal-ui.js` | หน้าตั้งค่าปฏิทินแบบเลือกหลายสาย (§9) |
 | `EditHistory.mark`, `UI.showSaveToast/showErrorToast/showConfirm/render`, `Nav.go` | ประวัติแก้ไข, ข้อความแจ้ง, สลับหน้า (§7, §8, bridge) |
 | `App.saveDB` (รูปคำสั่งเขียน: `set({stores, confirmedBy/At: delete}, {merge:true})` + `planRef.set({routeList, cycleDays, updatedAt}, {merge:true})`), `StoreMgr.changeDay`, `StoreMgr.assignSelected`, `App.switchRoute`, `UI.render` | รวมการบันทึก/วาดจอ (§11) — ถ้า `saveDB` เปลี่ยนไปเขียน field อื่น ตัวรวมจะปล่อยผ่านส่งทันทีตามเดิม (ปลอดภัย แค่ไม่เร็วขึ้น) |
@@ -128,6 +132,8 @@
 | `removed.js` (และจุดอื่นที่สร้างร้าน) — ใส่ค่า `undefined` ในร้าน (`wasPlan.fqs` / `wasPlan.runOf` ของร้านที่ไม่มีค่านั้น) `local-firebase.js` ยอม แต่ Firestore จริงปฏิเสธทั้งคำสั่ง → "เอาออกจากแผน" บันทึกไม่ได้เงียบ ๆ (เจอ 402 พ.ย. 2026-10-16) | §5 ตัวครอบ `DocumentReference.set/update` ตัด key ที่เป็น `undefined` ใน `stores` ก่อนเขียนเอกสารสาย (`stripUndef`) | `removed.js` ไม่ใส่ `fqs: undefined` / `runOf: undefined` แล้ว |
 
 | ⚠️ `multi-route.js` + `admin-data.js` — ตัวกรองสายเหลือสายเดียว `MultiRoute.rebuild()` ตั้ง `State.stores` = ร้านของสายในตัวกรอง แต่ไม่เปลี่ยน `State.localActiveRoute` · `App.saveDB` ทำ `State.db.routes[localActiveRoute] = State.stores` แล้วเขียน → **ร้านของสายหนึ่งทับอีกสายทั้งชุด** (402V12 พ.ย. ถูกทับด้วยร้าน 402V01, 2026-10-16) วิธีเกิด: เปิด 2 สาย เลือกแก้สาย B แล้วติ๊ก B ออกจากตัวกรอง → แก้อะไรก็ได้ที่บันทึก | §10: ① ตัวกรองเหลือสายเดียว → สลับสายที่แก้ตาม ② `App.saveDB` ตอนไม่ตรงกัน → บันทึกลงสายที่แสดงอยู่ ③ `aliasGuard` (§5) ไม่ยอมเขียนสาย X ถ้าร้าน ≥ 90% เป็นชุดเดียวกับสาย Y อื่นใดก็ได้ในหน่วยความจำ รวม `รอจัดสาย` (ยกเว้น Salesman Code ส่วนใหญ่เป็นของ X เอง) แล้วโหลดสาย X คืนจาก server · เดิมเทียบเฉพาะสายที่ Salesman Code ส่วนใหญ่ชี้ไป จึงหลุดกรณีกองรอจัดสาย (406V05 พ.ย., 2026-11-15) | `rebuild()` ตอนสายเดียวใช้ `localActiveRoute` หรือ `toggleRoute`/`setOpen` สลับสายที่แก้ให้เอง |
+
+| ⚠️ `admin-data.js` V1.0.6 `_planShellInfo` — อ่านรายชื่อสายพลาด (catch) = 0 สาย = "เปลือก" → `createPlan` คัดลอกเดือนอื่นทับแผนจริง · `month.js` — ล้าง CY หลัง `createPlan` โดยไม่เช็คว่าสร้างจริง → กดสร้างเดือนที่มีแผนอยู่แล้ว เลข CY ของแผนจริงหาย | §7b `wireCreateGuard` | `_planShellInfo` โยน error เมื่ออ่านไม่ได้ และ `month.js` เช็คว่า `createPlan` สร้างจริงก่อน `stripCY` |
 
 | `geo-tree.js` — เก็บ `cust[รหัสร้าน] = [[Node, วันเริ่ม, วันจบ], ...]` (array ซ้อน array) ที่ `appData/{ศูนย์}_main/meta/geoTree` · Firestore ไม่รองรับ array ซ้อน และ `firestore.rules` เดิมไม่มีกฎ `meta/` → นำเข้า Geo Tree ออนไลน์ไม่ได้ · ส่งออก DMS ถูกบล็อก ("มี N ร้านย้ายเซลล์ — นำเข้า CUSTOMER_GEO_TREE ก่อน") เมื่อมีร้านอยู่สายที่ไม่ตรง Salesman Code | §5 `geoEncode`/`geoDecode` (เขียนเป็น "Node\tเริ่ม\tจบ" + `_enc:'tsv1'` อ่านกลับเป็นรูปเดิม) + กฎ `meta/geoTree` ใน `../firestore.rules` (**ต้อง deploy rules**) | `cust` ไม่ใช่ array ซ้อนแล้ว |
 
@@ -273,6 +279,7 @@ node tools/export-rpn-backup.mjs 402 2026_11,2026_12 "export-rpn/RPN-Restore-402
 | 2026-11-18 | — | **ความเร็วตอนจัดแผน** (ผู้ใช้: "จัดแพลน map ช้า ยิ่งทำหลายร้านยิ่งช้า") · วัดบน RPN V1.0.4 ออฟไลน์ 402 (~650 ร้าน): วาดจอ ~0.35–0.45 วิ/ครั้ง สร้างหมุด 632 + การ์ด ~3,600 ชิ้นใหม่ทุกครั้ง (ของส่วนกลาง) · โค้ดเรา ~10 ms/บันทึก · เพิ่ม §11 + `RpnHost.leave` ใน `../index.html` รอ `flushSaves` ก่อนโหลดใหม่ · ทดสอบบน RPN ออฟไลน์ + สำเนา `rpn-online.js`: ติ๊กเลือก 6 ครั้ง + ล้างเลือก = 0 คำสั่งเขียน · changeDay 0.67 → 0.35 วิ (วาด 2 → 1) · assignSelected 3 ร้าน วาด 1 รอบ · เปลี่ยน 3 ครั้งติดกัน = เขียนสาย 1 ครั้ง · ข้อมูลใน DB = หน่วยความจำทุกร้าน · แก้แล้วสลับเดือนทันที → ลงเดือนเดิมถูก · Ctrl+Z ย้อนได้ |
 | 2026-11-18 | — | **ขึ้นเว็บจริง (staging2)**: §11 ความเร็ว (`ca7c296` + บรรทัดนี้ — commit ใหม่เพราะ `ca7c296` ถูก build เป็น Preview ของ sales-app-7ids ไปแล้วตอน push staging) · ทดสอบกับ Firestore จริงก่อนขึ้น (`TEST_DAYOFF` 402V05 พ.ย., 594 ร้าน): ติ๊กเลือก 6 ครั้ง + ล้างเลือก = ไม่ส่ง · changeDay 0.18 วิ วาด 1 รอบ ส่ง 1 ครั้ง · ข้อมูลบน server = หน่วยความจำ · rpnCal.sig ตรง |
 | 2026-12-07 | — | **เปิดหน้าวางแผนที่เดือนปัจจุบัน** (ผู้ใช้: "เปิดมาต้องไปเริ่มที่ กันยา ตลอด") · RPN เปิดตาม `centerDoc.currentPlanYM` ซึ่งไม่มีใครอัปเดตแล้ว (402 ค้าง `2026_09`) · `wrapLoad` (หัวข้อ §1 ใน `rpn-online.js`) เปลี่ยนเฉพาะการโหลด**ครั้งแรก**ที่มาจากค่านั้น → เดือนนี้ถ้ามีแผน ไม่งั้นแผนล่าสุดที่ไม่เกินเดือนนี้ (กติกาเดียวกับแอปเซล) · ไม่เขียน `currentPlanYM` กลับ · ถ้าซิงก์ RPN ใหม่ ให้เช็คว่า `App.init` ยังเรียก `_loadPlan(App._currentPlanYM)` จาก snapshot ของ centerDoc |
+| 2026-12-16 | — | **รับ RPN V1.1.0** (แพ็กเกจ "RoutePlanner 402", จาก V1.0.4 — รวม V1.0.5–V1.0.6) · branch `rpn-v1.1.0` ยังไม่ขึ้นเว็บ · โค้ดเปลี่ยนจริง 10 ไฟล์ (`month.js` 🔄 Sync Cust Master, `admin-data.js` สร้างเดือน "เปลือก", `road-dist.js`, `history.js`, หน้าต่างปุ่มตกจอ) ที่เหลือเปลี่ยนแค่เลขเวอร์ชัน · `road-matrix/406.js` ไม่มีในแพ็กเกจ 402 → คืนจาก git หลังซิงก์ (`git checkout -- rpn/road-matrix/406.js`) · แก้ `rpn-online.js` 3 จุดที่ทับกัน (ผู้ใช้อนุมัติ): (1) `wireCopy` นับเดือนเปลือกเป็นเดือนใหม่ → ถามคืนร้านเซลหยุดเหมือนเดิม (2) `wireCreateGuard` กันสร้างเดือนทับแผนจริง + กันล้าง CY (3) `wireSync` เตือนไฟล์ผิดศูนย์ก่อน Sync Cust Master · ทดสอบกับ Firestore จำลอง + ข้อมูล backup 402 |
 
 **แก้ข้อมูลโดยตรง (ไม่ใช่โค้ด) ที่ควรรู้:** 402V09 พ.ย. ย้อนการสลับ D1↔D21 และทำให้เรียงตาม ต.ค. · 402V09 ธ.ค. เรียงตาม พ.ย. ·
 402V08 พ.ย. ย้าย 10 ร้านกลับวันเดิมแบบ ต.ค. (2026-10-09)

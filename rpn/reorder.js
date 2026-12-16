@@ -506,4 +506,4 @@
         [900, 2500, 5000, 9000].forEach(t => setTimeout(() => { try { mount(); } catch (e) {} }, t));
     });
 })();
-;(window.__RPV=window.__RPV||{})['reorder.js']='1.0.4';
+;(window.__RPV=window.__RPV||{})['reorder.js']='1.1.0';

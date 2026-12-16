@@ -9,7 +9,7 @@
  * ========================================================================== */
 const AppChecks = (() => {
     'use strict';
-    const VER = '1.0.4';
+    const VER = '1.1.0';
     const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const realYM = () => { const d = new Date(); return `${d.getFullYear()}_${String(d.getMonth() + 1).padStart(2, '0')}`; };
     const label = (ym) => { try { return App.ymToLabel(ym); } catch (e) { return ym; } };
@@ -106,4 +106,4 @@ const AppChecks = (() => {
     return { VER, isCur, realYM, checkStorage, checkFiles, _onWrite: onWrite };
 })();
 window.AppChecks = AppChecks;
-;(window.__RPV=window.__RPV||{})['app-checks.js']='1.0.4';
+;(window.__RPV=window.__RPV||{})['app-checks.js']='1.1.0';

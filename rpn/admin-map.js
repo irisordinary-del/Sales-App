@@ -420,4 +420,4 @@ const Lasso = {
         return ins;
     }
 };
-;(window.__RPV=window.__RPV||{})['admin-map.js']='1.0.4';
+;(window.__RPV=window.__RPV||{})['admin-map.js']='1.1.0';

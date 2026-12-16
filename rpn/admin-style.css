@@ -131,3 +131,8 @@ body {
 
 /* V0.9.6: ระหว่างซูม (Leaflet ใส่ .leaflet-zoom-anim) ไม่วาดเงาหมุด — เงาทำให้ซูมกระตุกตอนมีหมุดเยอะ */
 .leaflet-zoom-anim .custom-svg-icon svg { filter: none !important; }
+
+/* V1.1.0 (15 ธ.ค.) — คลาสที่ tailwind.css ฉบับย่อไม่มี: กล่องรายการในหน้าต่างเลื่อนได้ ปุ่มท้ายหน้าต่างไม่ตกจอ */
+.overflow-auto{overflow:auto;min-height:0;flex:1 1 auto}
+.border-amber-400{border-color:#fbbf24}
+.border-blue-200{border-color:#bfdbfe}
