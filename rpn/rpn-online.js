@@ -1235,7 +1235,7 @@
         window.addEventListener('pagehide', flushSaves);
         document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSaves(); });
         window.addEventListener('beforeunload', (e) => {
-            if (!sv.pend.size) return;
+            if (!sv.pend.size && !sv.fly.size) return;                               // ไม่มี persistence แล้ว (rpn-online-pre.js) — กำลังส่งอยู่ก็ต้องรอ
             flushSaves();
             e.preventDefault(); e.returnValue = '';                                  // ให้เวลาส่งให้เสร็จ (มักไม่ถึงตรงนี้ — รอแค่ ~1 วิ)
         });
