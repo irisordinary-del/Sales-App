@@ -894,7 +894,7 @@
                 } catch (e) { console.warn('[dayOff] อ่านรายการเซลหยุดของเดือนต้นทางไม่ได้', e); }
             }
             const r = await orig.apply(this, arguments);
-            if (existed || !recs.length) return r;
+            if (existed || !recs.length || mst.using === ym) return r;   // §13 ตั้งจาก Master คืนร้านให้แล้ว
             // สร้างสำเร็จจริงไหม (เดือนเปลือกมีเอกสารอยู่ก่อนแล้ว จึงดู copiedFrom ไม่ใช่แค่ว่ามีเอกสาร)
             try {
                 const made = await App.planRef(ym).get({ source: 'server' });
@@ -1464,6 +1464,355 @@
         if (window.Month) ['openSync', 'pick', 'applySync'].forEach(n => needAll(Month, n, 'Sync '));
     };
 
+    // ── 13) แผน Master (2026-12-17, ผู้ใช้ขอ) — "ภาพถ่ายแผนที่ดีที่สุด" ไว้ตั้งเดือนใหม่ ────────────────────────
+    // เก็บ: ปุ่ม "⭐ Master" ข้าง "+ เพิ่มเดือน" → อ่านเดือนที่เปิดอยู่จาก server → คืนร้านที่แบ่งเพราะเซลหยุด (dayOffs)
+    //   และรวมครั้งที่แยกเฉพาะเดือน (runOf) → ไม่เก็บปฏิทิน / วันหยุด / การยืนยัน / CY / rpnCal
+    // ใช้: หน้าต่าง "เพิ่มเดือน" เลือกต้นทาง Master → RPN คัดลอกเดือนล่าสุดตามปกติ (ปฏิทิน ร้านใหม่ ร้านพัก) แล้วเราวาง
+    //   วัน/ลำดับ/ตลาดของ Master ทับบน server ก่อนเปิดเดือนใหม่ (ก่อน stripCY ของ month.js)
+    // ที่เก็บ: appData/{ศูนย์}_main/history/9999_12 = { versions: [...] } + routes/{id}__{สาย} (ใช้กฎของ history เดิม
+    //   ทุกครั้งที่เก็บ = รุ่นใหม่ ไม่ทับของเดิม · เขียนรายการรุ่นเป็นคำสั่งสุดท้าย เก็บไม่ครบ = ไม่มีรุ่นนั้นให้เลือก)
+    const MASTER_YM = '9999_12';
+    const mst = { using: '', list: null, pv: null, busy: false };
+    const copy = (v) => JSON.parse(JSON.stringify(v));
+    const mEsc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const DAY_KEYS = ['fqs', 'fqRun', 'vd', 'cys'];
+    const mRef = () => App.dbRef.collection('history').doc(MASTER_YM);
+    const calcOf = (cfg) => { const c = cfg || {}; return { mode: c.mode || 'cycle', cycleDays: c.mode && c.mode !== 'cycle' ? 0 : (parseInt(c.cycleDays, 10) || 24) }; };
+    const sameCalc = (a, b) => !!a && !!b && a.mode === b.mode && a.cycleDays === b.cycleDays;
+
+    /** อ่านทั้งเดือนจาก server — สายไหนอ่านไม่ได้/ไม่มีเอกสาร = throw (ห้ามถือว่าว่าง) */
+    const readMonth = async (ym) => {
+        await flushSaves();
+        const p = await fromServer(App.planRef(ym));
+        if (!p.exists) throw new Error('ไม่พบแผนเดือน ' + ym);
+        const plan = p.data() || {}, routes = {};
+        await Promise.all((plan.routeList || []).map(async r => {
+            const d = await fromServer(App.planRoutesCol(ym).doc(r));
+            if (!d.exists) { if (r === UNASSIGNED) { routes[r] = { stores: [] }; return; } throw new Error('ไม่พบข้อมูลสาย ' + r); }
+            routes[r] = d.data() || {};
+        }));
+        return { ym, plan, routes };
+    };
+    /** คืนร้านเซลหยุดของสายนี้ (ล่าสุดก่อน) แก้ stores ในที่ */
+    const undoDayOffs = (stores, recs) => {
+        let n = 0; const skipped = [];
+        (recs || []).slice().sort((a, b) => String(b.at).localeCompare(String(a.at))).forEach(rec => {
+            const r = restoreRec(stores, rec); n += r.restored; skipped.push(...r.skipped);
+        });
+        return { n, skipped };
+    };
+    /** ครั้งที่แยกเฉพาะเดือน (runs.js) รวมกลับ — แบบเดียวกับ Runs.resetAll (fold = แผนถาวร เก็บไว้ ล้างแค่วันที่) */
+    const dropRuns = (stores) => {
+        stores.forEach(s => {
+            delete s.fqRun;
+            if (!s.runOf) return;
+            Object.keys(s.runOf).forEach(k => {
+                const r = s.runOf[k];
+                if (r && r.fold) { delete r.date; return; }
+                s.days = (s.days || []).filter(d => d !== k);
+                ['seqs', 'cys', 'fqs', 'vd'].forEach(f => { if (s[f] && typeof s[f] === 'object') delete s[f][k]; });
+                delete s.runOf[k];
+                s.freq = s.days.length > 1 ? 2 : 1;
+            });
+            if (!Object.keys(s.runOf).length) delete s.runOf;
+        });
+    };
+    /** เดือน → ชุดร้านของ Master (ไม่แก้ของที่ส่งเข้ามา) */
+    const toMaster = (month) => {
+        const out = { routes: {}, calc: {}, restored: 0, skipped: [], stores: 0, noDay: 0 };
+        Object.keys(month.routes).filter(r => r !== UNASSIGNED).forEach(r => {
+            const doc = month.routes[r], list = copy(doc.stores || []);
+            const u = undoDayOffs(list, doc.dayOffs);
+            out.restored += u.n; u.skipped.forEach(n => out.skipped.push(r + ': ' + n));
+            dropRuns(list);
+            list.forEach(s => {
+                s.cy = ''; s.cys = {}; s.selected = false;
+                if (!s.inactive) { out.stores++; if (!(s.days || []).length) out.noDay++; }
+            });
+            out.routes[r] = list;
+            out.calc[r] = calcOf(doc.calendarOverride || month.plan.calendarConfig);
+        });
+        return out;
+    };
+
+    /** วาง Master ทับเดือนล่าสุด · back = Set รหัสร้านที่ให้ย้ายกลับสายตาม Master · calc = วิธีนับวันของเดือนใหม่รายสาย
+     *  → { routes: {สาย: stores}, st: สถิติ } · ไม่แก้ของที่ส่งเข้ามา */
+    const mergeMaster = (masterRoutes, masterCalc, latest, calc, back) => {
+        const st = { same: 0, day: [], seq: 0, fresh: [], moved: [], gone: 0, off: 0, badCal: [], remap: [] };
+        const out = {}, M = {}, where = {};
+        Object.keys(latest.routes).forEach(r => {
+            const list = copy(latest.routes[r].stores || []);
+            undoDayOffs(list, latest.routes[r].dayOffs);
+            out[r] = list;
+            list.forEach(s => { where[String(s.id)] = r; });
+        });
+        const usable = (r) => r !== UNASSIGNED && out[r] && masterRoutes[r] && (sameCalc(masterCalc[r], calc[r]) || (st.badCal.includes(r) || st.badCal.push(r), false));
+        Object.keys(masterRoutes).forEach(r => {
+            const ok = usable(r);
+            masterRoutes[r].forEach(s => {
+                if (s.inactive || !(s.days || []).length) return;
+                const id = String(s.id);
+                if (!where[id]) { st.gone++; return; }
+                if (ok) M[id] = { r, s };
+            });
+        });
+        const KEEP = ['freq', 'marketName', 'f2custom', 'fqs', 'vd', 'runOf'];
+        const lay = (s, m) => {
+            s.days = m.days.slice(); s.seqs = Object.assign({}, m.seqs);      // ไม่ล้าง cy/cys — stripCY (month.js) ต้องเห็นเลขสูงสุดก่อนล้างเอง ไม่งั้น CY เดือนใหม่ซ้ำ
+            KEEP.forEach(k => { if (m[k] !== undefined && m[k] !== '') s[k] = copy(m[k]); else if (k !== 'marketName' && k !== 'freq') delete s[k]; });
+            delete s.fqRun;
+        };
+        // ร้านที่สายเปลี่ยนหลังเก็บ Master — ค่าเริ่มต้นใช้สายล่าสุด · ผู้ใช้เลือกให้กลับได้
+        Object.keys(out).forEach(r => out[r].slice().forEach(s => {
+            const id = String(s.id), m = M[id];
+            if (!m || s.inactive || m.r === r) return;
+            const yes = !!(back && back.has(id));
+            st.moved.push({ id, name: s.name || '', from: m.r, to: r, days: m.s.days.join(', '), now: (s.days || []).join(', '), back: yes });
+            if (yes) { out[r] = out[r].filter(x => x !== s); s.route = m.r; s._mv = 1; out[m.r].push(s); }
+        }));
+        Object.keys(out).filter(r => r !== UNASSIGNED && masterRoutes[r] && !st.badCal.includes(r)).forEach(r => {
+            const list = out[r], act = list.filter(s => !s.inactive);
+            const isM = (s) => { const m = M[String(s.id)]; return m && m.r === r ? m.s : null; };
+            // ตลาดที่ถูกสลับ/เปลี่ยนชื่อหลังเก็บ Master: ร้านใหม่ต้องตามตลาดไป ไม่ใช่ยึดเลขวัน → ให้ร้านเดิมโหวต
+            const vd = {}, vn = {}, add = (o, a, b) => { const t = o[a] || (o[a] = {}); t[b] = (t[b] || 0) + 1; };
+            act.forEach(s => {
+                const m = isM(s); if (!m || s._mv) return;
+                const a = s.days || [], b = m.days;
+                a.forEach((d, i) => { if (b.includes(d)) add(vd, d, d); else if (a.length === b.length) add(vd, d, b[i]); });
+                if (s.marketName && m.marketName) add(vn, s.marketName, m.marketName);
+            });
+            const top = (o, k) => { if (!o[k]) return k; const e = Object.entries(o[k]).sort((x, y) => y[1] - x[1]), n = e.reduce((a, x) => a + x[1], 0); return e[0][1] * 2 > n ? e[0][0] : k; };
+            const mixed = new Set();
+            act.forEach(s => {
+                const m = isM(s);
+                if (m) {
+                    if (!s._mv) {
+                        const a = (s.days || []).slice().sort().join(), b = m.days.slice().sort().join();
+                        if (a !== b) st.day.push({ r, name: s.name || s.id, from: (s.days || []).join(', ') || '-', to: m.days.join(', ') });
+                        else if (a.split(',').some(d => ((s.seqs || {})[d] || 0) !== ((m.seqs || {})[d] || 0))) st.seq++;
+                        else st.same++;
+                    }
+                    lay(s, m); return;
+                }
+                const old = (s.days || []).slice(), nd = old.map(d => top(vd, d));
+                if (old.length && new Set(nd).size === old.length && nd.some((d, i) => d !== old[i])) {
+                    ['seqs'].concat(DAY_KEYS).forEach(k => {
+                        if (!s[k] || typeof s[k] !== 'object') return;
+                        const o = {}; Object.keys(s[k]).forEach(d => { const i = old.indexOf(d); o[i < 0 ? d : nd[i]] = s[k][d]; }); s[k] = o;
+                    });
+                    s.days = nd.slice().sort((a, b) => dn(a) - dn(b));
+                    st.remap.push({ r, name: s.name || s.id, from: old.join(', '), to: s.days.join(', ') });
+                }
+                if (s.marketName) s.marketName = top(vn, s.marketName);
+                (s.days || []).forEach(d => mixed.add(d));
+                st.fresh.push({ r, name: s.name || s.id, day: (s.days || []).join(', ') || 'ยังไม่จัดวัน' });
+            });
+            // วันที่มีร้านนอก Master ปนอยู่ → เรียงเลขคิวใหม่ไม่ให้ซ้ำ (เลขเท่ากัน: ร้านของ Master มาก่อน)
+            mixed.forEach(d => act.filter(s => (s.days || []).includes(d))
+                .map((s, i) => ({ s, i, q: Number((s.seqs || {})[d]) || 1e6, n: isM(s) ? 0 : 1 }))
+                .sort((a, b) => a.q - b.q || a.n - b.n || a.i - b.i)
+                .forEach((x, i) => { if (!x.s.seqs) x.s.seqs = {}; x.s.seqs[d] = i + 1; }));
+        });
+        Object.keys(out).forEach(r => out[r].forEach(s => { delete s._mv; if (s.inactive && M[String(s.id)]) st.off++; }));
+        return { routes: out, st };
+    };
+    bridge._master = { toMaster, mergeMaster };                                      // ให้ทดสอบได้
+
+    const masterList = async () => {
+        const d = await fromServer(mRef());
+        return ((d.exists && d.data().versions) || []).slice().sort((a, b) => String(b.at).localeCompare(String(a.at)));
+    };
+    const readMaster = async (v) => {
+        const routes = {};
+        await Promise.all(v.routes.map(async r => {
+            const d = await fromServer(mRef().collection('routes').doc(v.id + '__' + r));
+            if (!d.exists || sigOf(d.data().stores) !== v.sigs[r]) throw new Error('Master สาย ' + r + ' ไม่ครบ');
+            routes[r] = d.data().stores;
+        }));
+        return routes;
+    };
+    const when = (at) => { const d = new Date(at); return isNaN(d) ? '' : d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: '2-digit' }) + ' ' + d.toTimeString().slice(0, 5); };
+    const vLabel = (v) => `⭐ Master จาก ${App.ymToLabel(v.srcYM)} (เก็บ ${when(v.at)})`;
+
+    /** เก็บเดือนที่เปิดอยู่เป็น Master รุ่นใหม่ */
+    const saveMaster = async () => {
+        if (mst.busy) return;
+        const ym = curYM();
+        if (!ym) return;
+        mst.busy = true;
+        try {
+            UI.showLoader('กำลังตรวจแผน ' + App.ymToLabel(ym) + '...', '');
+            const m = toMaster(await readMonth(ym));
+            const names = Object.keys(m.routes).filter(r => m.routes[r].length);
+            UI.hideLoader();
+            if (!m.stores) return UI.showErrorToast('⛔ เดือนนี้ยังไม่มีร้าน เก็บเป็น Master ไม่ได้');
+            const big = names.filter(r => m.routes[r].length > 2000);
+            if (big.length) return UI.showErrorToast('⛔ สาย ' + big.join(', ') + ' มีเกิน 2,000 ร้าน เก็บไม่ได้');
+            if (!confirm(`⭐ เก็บแผน ${App.ymToLabel(ym)} เป็น Master?\n\n${names.length} สาย · ${m.stores.toLocaleString()} ร้าน\n` +
+                (m.restored ? `• คืนร้านที่แบ่งเพราะเซลหยุดกลับวันเดิมใน Master ${m.restored} ร้าน\n` : '') +
+                (m.skipped.length ? `• ⚠️ คืนไม่ได้ ${m.skipped.length} ร้าน (ถูกแก้ต่อหลังแบ่ง) — เก็บตามวันปัจจุบัน\n` : '') +
+                (m.noDay ? `• ⚠️ ยังไม่จัดวัน ${m.noDay} ร้าน — ตอนตั้งเดือนใหม่จะใช้วันจากเดือนล่าสุดแทน\n` : '') +
+                `\nไม่เก็บ: วันหยุด/ปฏิทิน การยืนยันของเซล เลข CY\nแผน ${App.ymToLabel(ym)} ไม่เปลี่ยน และ Master รุ่นเก่ายังอยู่`)) return;
+            UI.showLoader('กำลังเก็บ Master...', '');
+            const at = new Date(), id = at.toISOString().replace(/\D/g, '').slice(0, 14), sigs = {}, calc = {};
+            let by = '';
+            try { const ss = Auth.getSession(); by = (ss && (ss.displayName || ss.username)) || ''; } catch (e) {}
+            await Promise.all(names.map(async r => {
+                sigs[r] = sigOf(m.routes[r]); calc[r] = m.calc[r];
+                const ref = mRef().collection('routes').doc(id + '__' + r);
+                await ref.set({ stores: m.routes[r], master: { id, route: r, srcYM: ym } });
+                const back = await fromServer(ref);
+                if (!back.exists || back.data().stores.length !== m.routes[r].length || sigOf(back.data().stores) !== sigs[r]) throw new Error('ตรวจทานสาย ' + r + ' ไม่ตรง');
+            }));
+            await mRef().set({ master: true, versions: firebase.firestore.FieldValue.arrayUnion({ id, srcYM: ym, at: at.toISOString(), by, routes: names, stores: m.stores, sigs, calc }) }, { merge: true });
+            UI.showSaveToast(`⭐ เก็บ Master จาก ${App.ymToLabel(ym)} แล้ว — ${names.length} สาย ${m.stores.toLocaleString()} ร้าน`);
+        } catch (e) {
+            console.error('[master] save', e);
+            UI.showErrorToast('❌ เก็บ Master ไม่สำเร็จ: ' + (e.message || e) + ' — Master เดิมและแผนไม่เปลี่ยน');
+        } finally { mst.busy = false; UI.hideLoader(); }
+    };
+    bridge.saveMaster = saveMaster;
+
+    /** อ่าน Master + เดือนล่าสุด แล้วคำนวณว่าเดือนใหม่จะได้อะไร */
+    const loadPreview = async (v, ym) => {
+        const src = await App._latestRealPlan(ym);
+        if (!src) throw new Error('ไม่พบแผนเดือนล่าสุด');
+        const [routes, latest, shell] = await Promise.all([readMaster(v), readMonth(src), shellInfo(ym)]);
+        const calc = {};
+        Object.keys(latest.routes).forEach(r => {                                     // ปฏิทินที่เดือนใหม่จะได้ (ตาม createPlan ของ RPN)
+            const ov = latest.routes[r].calendarOverride;
+            calc[r] = calcOf(shell.overrides[r] || (ov && ov.source !== 'import' ? ov : null) || shell.calendarConfig || latest.plan.calendarConfig);
+        });
+        return { v, ym, src, routes, latest, calc };
+    };
+    const monthSig = (m) => hash(Object.keys(m.routes).sort().map(r => r + ':' + hash(JSON.stringify((m.routes[r].stores || []).map(s => [s.id, s.days, s.seqs, s.marketName, !!s.inactive])))).join('|'));
+    const createFromMaster = async (pv, back) => {
+        const now = await readMonth(pv.src);
+        if (monthSig(now) !== monthSig(pv.latest)) { UI.showErrorToast(`⚠️ แผน ${App.ymToLabel(pv.src)} เพิ่งถูกแก้ — ดูตัวเลขใหม่แล้วกดสร้างอีกครั้ง`); return false; }
+        const res = mergeMaster(pv.routes, pv.v.calc, pv.latest, pv.calc, back);
+        const origSwitch = App.switchPlan;
+        let applied = false, err = null;
+        mst.using = pv.ym;
+        // createPlan เขียนครบแล้วเรียก switchPlan(เดือนใหม่) เป็นขั้นสุดท้าย → วาง Master บน server ตรงนี้ ก่อนโหลดขึ้นจอ
+        App.switchPlan = async function (ym) {
+            if (ym === pv.ym && !applied) {
+                applied = true;
+                try {
+                    const made = await fromServer(App.planRef(ym));
+                    if (!made.exists || made.data().copiedFrom !== pv.src) throw new Error('เดือนใหม่ไม่ได้คัดลอกจาก ' + pv.src);
+                    const jobs = Object.keys(res.routes).map(async r => {
+                        const ref = App.planRoutesCol(ym).doc(r);
+                        await ref.set({ stores: res.routes[r] }, { merge: true });
+                        const d = await fromServer(ref);
+                        if (!d.exists || d.data().stores.length !== res.routes[r].length || sigOf(d.data().stores) !== sigOf(res.routes[r])) throw new Error('ตรวจทานสาย ' + r + ' ไม่ตรง');
+                    });
+                    flushSaves();
+                    const bad = (await Promise.allSettled(jobs)).find(x => x.status === 'rejected');
+                    if (bad) throw bad.reason;
+                    await App.planRef(ym).set({ fromMaster: { id: pv.v.id, srcYM: pv.v.srcYM, at: new Date().toISOString() } }, { merge: true });
+                } catch (e) { err = e; console.error('[master] apply', e); }
+            }
+            return origSwitch.apply(this, arguments);
+        };
+        try { await App.createPlan(pv.ym, pv.src); }
+        finally { App.switchPlan = origSwitch; mst.using = ''; }
+        if (err) alert(`⛔ สร้างเดือน ${App.ymToLabel(pv.ym)} แล้ว แต่ใส่ Master ไม่ครบ: ${err.message || err}\n\nอย่าเพิ่งใช้เดือนนี้ — กด "ลบเดือน" แล้วสร้างใหม่`);
+        else if (applied) UI.showSaveToast(`⭐ ตั้ง ${App.ymToLabel(pv.ym)} จาก Master แล้ว — ตั้งวันหยุดของเดือนใหม่ต่อได้เลย`);
+        return applied && !err;
+    };
+
+    // หน้าจอ
+    const lines = (arr, f) => arr.slice(0, 200).map(f).join('') + (arr.length > 200 ? `<div>… อีก ${arr.length - 200} ร้าน</div>` : '');
+    const fold = (title, arr, f) => arr.length ? `<details class="border border-gray-200 rounded-lg px-3 py-1.5"><summary class="cursor-pointer font-bold">${title} ${arr.length.toLocaleString()} ร้าน</summary><div class="max-h-40 overflow-auto mt-1 space-y-0.5">${lines(arr, f)}</div></details>` : '';
+    const D = (v) => mEsc(String(v).replace(/Day /g, 'D'));
+    const renderPreview = () => {
+        const box = document.getElementById('rpn-master-pv'), pv = mst.pv;
+        if (!box || !pv) return;
+        const { st } = mergeMaster(pv.routes, pv.v.calc, pv.latest, pv.calc, pv.back);
+        box.innerHTML = `<div class="text-xs text-gray-700 space-y-1.5">
+            <div>เทียบกับ ${mEsc(App.ymToLabel(pv.src))} (เดือนล่าสุด)</div>
+            <div>✅ เหมือนกันอยู่แล้ว <b>${st.same.toLocaleString()}</b> ร้าน${st.seq ? ` · ลำดับต่าง <b>${st.seq.toLocaleString()}</b> ร้าน (ใช้ของ Master)` : ''}</div>
+            ${fold('📅 วันต่างกัน ใช้วันของ Master', st.day, x => `<div>${mEsc(x.r)} ${mEsc(x.name)}: ${D(x.from)} → <b>${D(x.to)}</b></div>`)}
+            ${fold('🆕 ไม่มีใน Master ใช้ตามเดือนล่าสุด', st.fresh, x => `<div>${mEsc(x.r)} ${mEsc(x.name)}: ${D(x.day)}</div>`)}
+            ${fold('↪️ ร้านใหม่ที่ขยับวันตามตลาด', st.remap, x => `<div>${mEsc(x.r)} ${mEsc(x.name)}: ${D(x.from)} → <b>${D(x.to)}</b></div>`)}
+            ${st.gone + st.off ? `<div>🚫 ปิด/พักไปแล้ว ไม่ดึงกลับ <b>${st.gone + st.off}</b> ร้าน</div>` : ''}
+            ${st.badCal.length ? `<div class="bg-red-50 border border-red-200 text-red-700 rounded-lg px-3 py-1.5">⚠️ ${mEsc(st.badCal.join(', '))} นับรอบวันไม่เหมือนตอนเก็บ Master — สายนี้ใช้แผนเดือนล่าสุดแทน</div>` : ''}
+            ${st.moved.length ? `<div class="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2"><b>🔀 ย้ายสายหลังเก็บ Master ${st.moved.length} ร้าน</b> — ติ๊กเฉพาะร้านที่จะให้กลับสายเดิม
+                <div class="max-h-40 overflow-auto mt-1 space-y-0.5">${st.moved.map(x => `<label class="flex gap-1.5"><input type="checkbox" data-mv="${mEsc(x.id)}" ${x.back ? 'checked' : ''}><span>${mEsc(x.name)}: ตอนนี้ ${mEsc(x.to)} ${D(x.now) || '(ยังไม่จัดวัน)'} · Master ${mEsc(x.from)} ${D(x.days)}</span></label>`).join('')}</div></div>` : ''}
+        </div>`;
+        box.querySelectorAll('input[data-mv]').forEach(i => { i.onchange = () => { if (i.checked) pv.back.add(i.dataset.mv); else pv.back.delete(i.dataset.mv); }; });
+    };
+    let pvTok = 0;
+    const refreshPreview = async () => {
+        const sel = document.getElementById('rpn-master-src'), box = document.getElementById('rpn-master-pv');
+        if (!sel || !box) return;
+        const tok = ++pvTok, v = (mst.list || []).find(x => x.id === sel.value), ym = (document.getElementById('plan-month-select') || {}).value;
+        mst.pv = null; box.innerHTML = '';
+        const hint = document.querySelector('#create-plan-modal .bg-emerald-50');
+        if (hint) hint.style.display = v ? 'none' : '';
+        if (!v || !ym) return;
+        box.innerHTML = '<div class="text-xs text-gray-500">⏳ กำลังเทียบ Master กับเดือนล่าสุด…</div>';
+        try {
+            const pv = await loadPreview(v, ym);
+            if (tok !== pvTok) return;
+            pv.back = new Set(); mst.pv = pv; renderPreview();
+        } catch (e) {
+            if (tok !== pvTok) return;
+            console.warn('[master] preview', e);
+            box.innerHTML = `<div class="text-xs text-red-600">⛔ เทียบไม่ได้: ${mEsc(e.message || e)} — เลือก Master อีกครั้ง หรือใช้เดือนล่าสุด</div>`;
+        }
+    };
+    const wireMaster = () => {
+        if (typeof PlanUI === 'undefined' || typeof App === 'undefined' || !PlanUI.openCreatePlan || !App.createPlan || !App.createPlan._guarded) return false;
+        if (PlanUI._masterWired) return true;
+        const addBtn = document.querySelector('button[onclick="PlanUI.openCreatePlan()"]');
+        const monthSel = document.getElementById('plan-month-select');
+        if (!addBtn || !monthSel) return false;
+        PlanUI._masterWired = true;
+        const b = document.createElement('button');
+        b.id = 'rpn-master-btn'; b.textContent = '⭐ เก็บเป็น Master'; b.title = 'เก็บแผนเดือนที่เปิดอยู่ไว้เป็นต้นแบบ สำหรับตั้งเดือนใหม่';
+        b.className = 'bg-amber-500 hover:bg-amber-400 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap';
+        b.onclick = saveMaster;
+        addBtn.after(b);
+        const wrap = document.createElement('div');
+        wrap.innerHTML = `<label class="block text-xs font-bold text-gray-500 uppercase mb-1.5">ตั้งต้นจาก</label>
+            <select id="rpn-master-src" class="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-2.5 text-sm font-bold outline-none focus:ring-2 focus:ring-indigo-300"></select>
+            <div id="rpn-master-pv" class="mt-2" style="max-height:45vh;overflow:auto"></div>`;
+        monthSel.parentElement.after(wrap);
+        monthSel.addEventListener('change', refreshPreview);
+        const sel = wrap.querySelector('select');
+        sel.onchange = refreshPreview;
+        const oOpen = PlanUI.openCreatePlan, oDo = PlanUI.doCreatePlan;
+        PlanUI.openCreatePlan = async function () {
+            sel.innerHTML = '<option value="">📅 เดือนล่าสุด</option>'; mst.list = []; refreshPreview();
+            const r = await oOpen.apply(this, arguments);
+            try {
+                mst.list = await masterList();
+                sel.innerHTML = '<option value="">📅 เดือนล่าสุด</option>' + mst.list.map(v => `<option value="${mEsc(v.id)}">${mEsc(vLabel(v))}</option>`).join('');
+            } catch (e) { console.warn('[master] list', e); sel.innerHTML += '<option value="" disabled>⚠️ อ่านรายการ Master ไม่ได้</option>'; }
+            return r;
+        };
+        PlanUI.doCreatePlan = async function () {
+            if (!sel.value) return oDo.apply(this, arguments);
+            const pv = mst.pv;
+            if (!pv || pv.v.id !== sel.value || pv.ym !== monthSel.value) return UI.showErrorToast('⏳ รอเทียบ Master ให้เสร็จก่อน');
+            if (mst.busy) return;
+            mst.busy = true;
+            try {
+                UI.showLoader('กำลังตั้งเดือนจาก Master...', '');
+                if ((await planState(pv.ym)) === 'real') return UI.showErrorToast(`⚠️ Plan ${App.ymToLabel(pv.ym)} มีอยู่แล้ว — ไม่ได้สร้างทับ`);
+                pvTok++;
+                const t = document.getElementById('create-plan-modal');
+                t && t.classList.add('hidden');
+                if (!(await createFromMaster(pv, pv.back)) && !(State.db.planList || []).includes(pv.ym)) { t && t.classList.remove('hidden'); refreshPreview(); }
+            } catch (e) {
+                console.error('[master] create', e);
+                UI.showErrorToast('❌ ตั้งเดือนจาก Master ไม่สำเร็จ: ' + (e.message || e));
+            } finally { mst.busy = false; UI.hideLoader(); }
+        };
+        return true;
+    };
+
     document.addEventListener('DOMContentLoaded', () => {
         // §11 ครอบชั้นนอกสุด — multi-day.js / seq-tools.js / multi-route.js ครอบหลัง DOMContentLoaded + 2.5 วิ
         // · ตรวจซ้ำเป็นระยะ ถ้ามีโมดูลครอบทับทีหลังก็ครอบชั้นนอกอีกรอบ (ซ้อนกันได้ ชั้นนอกสุดคุม)
@@ -1485,6 +1834,8 @@
         setInterval(lockBanner, 1000);
         [0, 1500, 3500, 8000].forEach(t => setTimeout(() => { try { wireLoad(); wireLoadUi(); } catch (e) { console.warn('[loadGuard]', e); } }, t));
         setInterval(() => { try { loadBanner(); retryLoad(); } catch (e) {} }, 2000);
+        const tryMaster = (k) => { if (!wireMaster() && k < 60) setTimeout(() => tryMaster(k + 1), 500); };
+        setTimeout(() => tryMaster(0), 1500);
         const tryNaming = (k) => { if (!wireNaming() && k < 40) setTimeout(() => tryNaming(k + 1), 500); };
         setTimeout(() => tryNaming(0), 1500);
     });
