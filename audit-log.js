@@ -57,6 +57,7 @@ const AuditLog = {
         PLAN_MODE_SWITCH:    { icon: '🔀', label: 'เปลี่ยน Plan Mode' },
         PLAN_LOCK:           { icon: '🔒', label: 'ล็อกแผนรายเดือน' },
         PLAN_UNLOCK:         { icon: '🔓', label: 'ปลดล็อกแผนรายเดือน' },
+        ROUTE_UNLOCK:        { icon: '🔓', label: 'ปลดล็อกสายที่เซลยืนยันแล้ว' },
         DAY_OFF_SPLIT:       { icon: '📆', label: 'เซลหยุด แบ่งร้านไปวันก่อน/หลัง' },
         DAY_OFF_RESTORE:     { icon: '↩️', label: 'เซลหยุด คืนร้านกลับวันเดิม' },
         // AI

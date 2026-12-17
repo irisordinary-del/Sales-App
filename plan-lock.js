@@ -8,6 +8,11 @@
  *    2) ทุกศูนย์พร้อมกัน — รายการ LOCKED ด้านล่าง (แก้แล้ว push) · 2026-10-08 เคยล็อก 11–12 ระหว่างทดสอบ
  *       RPN V0 แล้วปลดในวันเดียวกัน
  *
+ *  ล็อกรายสาย (2026-12-17): สายที่เซลกด "ยืนยันรับสายวิ่ง" แล้ว (confirmedBy ในเอกสารสาย) = ล็อก แก้แผนใน RPN ไม่ได้
+ *       ไฟล์นี้เก็บ "สถานะ" ให้เท่านั้น (PlanLock.routeInfo / refreshRoutes / unlockRoute) · ตัวกันการเขียนอยู่ใน
+ *       rpn/rpn-online.js §14 เพราะต้องกันทั้งชุด (ย้ายร้านข้ามสายเขียน 2 สาย — ผ่านแค่ฝั่งเดียวร้านหาย)
+ *       ปลดล็อก = ลบการยืนยัน → เซลต้องกดยืนยันใหม่หลังแก้เสร็จ
+ *
  *  โหลดหลัง Firebase SDK และก่อนสคริปต์อื่นทุกตัว — ใช้ทั้ง index.html (หน้า admin) และ
  *  rpn/RoutePlanner.html (tools/sync-rpn.mjs ใส่ให้) · หน้าเซล (sales.html) ไม่โหลดไฟล์นี้
  *  ดักที่ Firestore SDK ตรง ๆ: set / update / delete ของเอกสารใต้ appData/{ศูนย์}/plans/{เดือนที่ล็อก}
@@ -103,7 +108,65 @@
     };
     watch();
 
+    // ── สถานะยืนยันรายสาย ──────────────────────────────────────────────────────────────────
+    // อ่านผ่าน REST แบบเลือกเฉพาะฟิลด์ (~4 KB ทั้งเดือน) — SDK ฝั่งเว็บเลือกฟิลด์ไม่ได้ ต้องโหลดร้านทุกสาย (~4 MB)
+    const rts = {};                             // 'ศูนย์|เดือน' -> { at, map: { สาย: { by, at, ov } } }
+    const rKey = (ym, cd) => (cd || window.CENTER_DOC) + '|' + ym;
+    const flying = {};
+    const refreshRoutes = (ym, centerDoc) => {
+        const k = rKey(ym, centerDoc);
+        if (!ym) return Promise.resolve(null);
+        if (flying[k]) return flying[k];
+        const t0 = Date.now();
+        const run = async () => {
+            const pid = firebase.app().options.projectId;
+            const base = `https://firestore.googleapis.com/v1/projects/${pid}/databases/(default)/documents/appData/` +
+                `${encodeURIComponent(centerDoc || window.CENTER_DOC)}/plans/${ym}/routes?pageSize=300` +
+                '&mask.fieldPaths=confirmedBy&mask.fieldPaths=confirmedAt&mask.fieldPaths=calendarOverride.mode';
+            const map = {};
+            let tok = '';
+            do {
+                const r = await fetch(base + (tok ? '&pageToken=' + encodeURIComponent(tok) : ''), { cache: 'no-store' });
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                const j = await r.json();
+                (j.documents || []).forEach(d => {
+                    const f = d.fields || {}, rt = decodeURIComponent(d.name.split('/').pop());
+                    map[rt] = { by: (f.confirmedBy && f.confirmedBy.stringValue) || '', at: (f.confirmedAt && f.confirmedAt.timestampValue) || '', ov: !!f.calendarOverride };
+                });
+                tok = j.nextPageToken || '';
+            } while (tok);
+            // สถานะที่เพิ่งรู้จากทางอื่นหลังเริ่มถาม (เช่นเพิ่งปลดล็อก) ใหม่กว่าคำตอบนี้
+            const old = rts[k];
+            if (old) Object.keys(old.map).forEach(rt => { if ((old.map[rt].t || 0) > t0) map[rt] = old.map[rt]; });
+            rts[k] = { at: Date.now(), map };
+            return map;
+        };
+        flying[k] = run().catch(e => { console.warn('[PlanLock] อ่านสถานะยืนยันไม่สำเร็จ', e); return null; })
+            .then(v => { delete flying[k]; return v; });
+        return flying[k];
+    };
+    const noteRoute = (ym, rt, info, centerDoc) => {
+        const k = rKey(ym, centerDoc);
+        if (!rts[k]) rts[k] = { at: 0, map: {} };
+        rts[k].map[rt] = Object.assign({}, rts[k].map[rt], info, { t: Date.now() });
+    };
+
     window.PlanLock = {
+        refreshRoutes, noteRoute,
+        /** อายุของสถานะรายสายที่ถืออยู่ (มิลลิวินาที) */
+        routesAge: (ym, centerDoc) => { const r = rts[rKey(ym, centerDoc)]; return r && r.at ? Date.now() - r.at : Infinity; },
+        /** { by, at, ov } ของสายที่เซลยืนยันแล้ว (= ล็อก) · null = ไม่ล็อก */
+        routeInfo: (ym, rt, centerDoc) => { const r = rts[rKey(ym, centerDoc)], i = r && r.map[rt]; return i && i.by ? i : null; },
+        /** รายชื่อสายที่ล็อกเพราะยืนยันแล้ว */
+        lockedRoutes: (ym, centerDoc) => { const r = rts[rKey(ym, centerDoc)]; return r ? Object.keys(r.map).filter(x => r.map[x].by).sort() : []; },
+        routeMessage: (list) => `🔒 ${[].concat(list).join(', ')} เซลยืนยันรับสายวิ่งแล้ว — แผนล็อกอยู่ ต้องปลดล็อกก่อนแก้`,
+        /** ปลดล็อกสาย = ลบการยืนยันของเซล (ต้องยืนยันใหม่) */
+        unlockRoute: async (ym, rt, centerDoc) => {
+            const FV = firebase.firestore.FieldValue;
+            await firebase.firestore().collection('appData').doc(centerDoc || window.CENTER_DOC).collection('plans').doc(ym)
+                .collection('routes').doc(rt).update({ confirmedBy: FV.delete(), confirmedAt: FV.delete() });
+            noteRoute(ym, rt, { by: '', at: '' }, centerDoc);
+        },
         LOCKED: LOCKED.slice(),
         isLocked: (ym, centerDoc) => lockedFor(centerDoc || window.CENTER_DOC, ym),
         /** ล็อกทุกศูนย์จากไฟล์ (ปลดจากหน้าเว็บไม่ได้) */

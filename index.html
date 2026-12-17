@@ -2759,20 +2759,38 @@
                 if (!ym) { list.innerHTML = '<div class="text-center text-xs text-gray-400 py-6">— ไม่มีแผนเดือนไหนเลย —</div>'; return; }
                 list.innerHTML = '<div class="text-center text-xs text-gray-400 py-6">⏳ กำลังโหลด...</div>';
                 const results = await App.getRouteConfirmStatus(ym);
+                if (RouteConfirmAdmin._ym !== ym) return;
+                const canUnlock = Auth.getSession()?.role === 'admin' && typeof PlanLock !== 'undefined' && !PlanLock.isLocked(ym);
                 if (!results.length) { list.innerHTML = '<div class="text-center text-xs text-gray-400 py-6">— เดือนนี้ยังไม่มีสายวิ่งเลย —</div>'; return; }
                 const confirmedCount = results.filter(r => r.confirmedBy).length;
                 list.innerHTML = `
-                <div class="text-xs font-bold text-gray-500 mb-2">ยืนยันแล้ว ${confirmedCount}/${results.length} สาย</div>
+                <div class="text-xs font-bold text-gray-500 mb-2">ยืนยันแล้ว ${confirmedCount}/${results.length} สาย · 🔒 สายที่ยืนยันแล้วถูกล็อก แก้แผนไม่ได้จนกว่าจะปลดล็อก</div>
                 ${results.map(r => {
                     const dateStr = r.confirmedAt?.toDate ? r.confirmedAt.toDate().toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' }) : '';
                     return r.confirmedBy
                         ? `<div class="flex items-center justify-between p-3 rounded-xl bg-emerald-50 border border-emerald-100">
                             <div><div class="text-sm font-bold text-gray-800">${r.route}</div><div class="text-[11px] text-emerald-600 font-semibold">✅ ${r.confirmedBy} · ${dateStr}</div></div>
+                            ${canUnlock ? `<button onclick="RouteConfirmAdmin.unlock('${r.route}')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-white hover:bg-amber-50 text-amber-700 border border-amber-300 flex-shrink-0">🔓 ปลดล็อก</button>` : '<span class="text-xs flex-shrink-0">🔒</span>'}
                           </div>`
                         : `<div class="flex items-center justify-between p-3 rounded-xl bg-amber-50 border border-amber-100">
                             <div><div class="text-sm font-bold text-gray-800">${r.route}</div><div class="text-[11px] text-amber-600 font-semibold">⏳ รอยืนยัน</div></div>
                           </div>`;
                 }).join('')}`;
+            },
+
+            // ✅ NEW (2026-12-17): สายที่เซลยืนยันแล้ว = ล็อก (กันการเขียนที่ rpn/rpn-online.js §14) — ปลดล็อก = ล้างการยืนยัน
+            unlock: async (route) => {
+                const ym = RouteConfirmAdmin._ym;
+                if (Auth.getSession()?.role !== 'admin') return UI.showErrorToast('⚠️ admin เท่านั้นที่ปลดล็อกสายได้');
+                if (!confirm(`ปลดล็อกสาย ${route} (${App.ymToLabel(ym)})?\n\nการยืนยันของเซลจะถูกล้าง — แก้แผนเสร็จแล้วเซลต้องกดยืนยันใหม่`)) return;
+                try {
+                    await PlanLock.unlockRoute(ym, route);
+                    App.writeAuditLog('ROUTE_UNLOCK', { ym, routes: route });
+                    try { const w = RpnHost.win(); if (w && w.PlanLock) w.PlanLock.noteRoute(ym, route, { by: '', at: '' }); } catch (e) {}
+                    UI.showSaveToast(`🔓 ปลดล็อก ${route} แล้ว`);
+                } catch (e) { return UI.showErrorToast('❌ ปลดล็อกไม่สำเร็จ: ' + (e && e.message)); }
+                await RouteConfirmAdmin.load(ym);
+                RouteConfirmAdmin.refreshBadge();
             },
 
             // ✅ badge บนปุ่มหลัก — นับจำนวนสายที่ยังไม่ยืนยันของ "เดือนล่าสุดที่สร้างไว้" (ปกติคือ
@@ -2834,7 +2852,7 @@
                     <div class="bg-white rounded-3xl shadow-2xl w-full max-w-md overflow-hidden" style="max-height:90dvh;display:flex;flex-direction:column;">
                         <div class="p-5 border-b flex justify-between items-start bg-gray-50 flex-shrink-0">
                             <div><h2 class="text-base font-black text-gray-900">🔒 ล็อกแผน · ศูนย์ ${window.CENTER_ID || ''}</h2>
-                            <p class="text-xs text-gray-500 mt-0.5">เดือนที่ล็อก: ทุกคนในหน้า admin และหน้าวางแผน (RPN) ดูได้แต่บันทึกไม่ได้ · อนุมัติคำขอของเดือนนั้นไม่ได้ · หน้าเซลไม่ได้รับผล</p>
+                            <p class="text-xs text-gray-500 mt-0.5">เดือนที่ล็อก: ทุกคนในหน้า admin และหน้าวางแผน (RPN) ดูได้แต่บันทึกไม่ได้ · อนุมัติคำขอของเดือนนั้นไม่ได้ · หน้าเซลไม่ได้รับผล<br>สายที่เซลยืนยันแล้วถูกล็อกรายสายให้เอง — ปลดล็อกที่เมนู "เช็คการยืนยัน"</p>
                             ${admin ? '' : '<p class="text-xs font-bold text-amber-700 mt-1">ดูได้อย่างเดียว — admin เท่านั้นที่ล็อก/ปลดล็อกได้</p>'}</div>
                             <button onclick="PlanLockUI.close()" class="w-8 h-8 rounded-full border border-gray-200 text-gray-400 hover:bg-gray-100 font-bold flex-shrink-0">✕</button>
                         </div>

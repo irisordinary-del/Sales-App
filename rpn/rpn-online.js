@@ -591,6 +591,7 @@
         const pts = State.db.cyPoints && State.db.cyPoints[route];
         if (pts && from.some(k => pts[k])) { State.db.cyPoints[route] = remapKeys(pts); ptsChanged = true; }
 
+        rl.allow.add(App.planRoutesCol(ym).doc(route).path);           // เซลขอเอง — อนุมัติได้แม้สายยืนยันแล้ว (§14) และล้างการยืนยันให้เซลยืนยันใหม่
         await App.planRoutesCol(ym).doc(route).set({
             stores: arr,
             confirmedBy: firebase.firestore.FieldValue.delete(),
@@ -651,6 +652,7 @@
     bridge.dayOffPreview = async ({ route, ym, date }) => {
         if (!route || !ym || !date) return { ok: false, msg: 'ข้อมูลไม่ครบ (สาย / เดือน / วันที่)' };
         if (window.PlanLock && PlanLock.isLocked(ym)) return { ok: false, msg: PlanLock.message(ym) };
+        { const m = await routeLockMsg(ym, route); if (m) return { ok: false, msg: m }; }
         const o = await openRoute(route, ym);
         if (!o.ok) return o;
         const arr = o.arr;
@@ -705,6 +707,7 @@
     bridge.applyDayOff = async ({ route, ym, day, date, moves, basisSig, label }) => {
         if (!route || !ym || !day || !moves) return { ok: false, msg: 'ข้อมูลไม่ครบ' };
         if (window.PlanLock && PlanLock.isLocked(ym)) return { ok: false, msg: PlanLock.message(ym) };
+        { const m = await routeLockMsg(ym, route); if (m) return { ok: false, msg: m }; }
         const o = await openRoute(route, ym);
         if (!o.ok) return o;
         const arr = o.arr;
@@ -790,6 +793,7 @@
     bridge.restoreDayOff = async ({ route, ym, rid }) => {
         if (!route || !ym || !rid) return { ok: false, msg: 'ข้อมูลไม่ครบ' };
         if (window.PlanLock && PlanLock.isLocked(ym)) return { ok: false, msg: PlanLock.message(ym) };
+        { const m = await routeLockMsg(ym, route); if (m) return { ok: false, msg: m }; }
         const o = await openRoute(route, ym);
         if (!o.ok) return o;
         const doc = (await App.planRoutesCol(ym).doc(route).get({ source: 'server' })).data() || {};
@@ -1158,17 +1162,262 @@
         el.textContent = sv.pend.size ? '⏳ รอบันทึก…' : '☁️ กำลังบันทึก…';
     };
     let innerSet = null;
+
+    // ── 14) ล็อกสายที่เซลยืนยันรับสายวิ่งแล้ว (2026-12-17, ผู้ใช้ขอ) ─────────────────────────────────────────
+    // ล็อก = เอกสารสายมี confirmedBy (สถานะอยู่ใน ../plan-lock.js) · ปลดล็อก = ลบการยืนยัน เซลต้องยืนยันใหม่
+    // · กันที่ "ชุดการเขียน" ไม่ใช่ทีละเอกสาร: ย้ายร้านจากสายที่ไม่ล็อกไปสายที่ล็อกเขียน 2 สาย ถ้าผ่านฝั่งเดียวร้านหาย
+    //   → มีสายที่ล็อกถูกแก้แผน = ไม่ส่งทั้งชุดที่รออยู่ แล้วดึงสายเหล่านั้นกลับจาก server
+    // · ยังเขียนได้ถ้า "แผน" ไม่เปลี่ยน (เลข CY / Salesman Code ตอนส่งออก DMS, ข้อมูลร้านจาก Cust Master, rpnCal, ติ๊กเลือก)
+    //   และไม่ล้างการยืนยันของเซล
+    // · งานที่เขียนทีละสายเป็นลูป (นำเข้า / ล้างปฏิทินเฉพาะสาย / ลบแผน / ลบ-เปลี่ยนชื่อสาย) ตรวจก่อนเริ่ม (wireRouteLock)
+    const rl = { base: new Map(), allow: new Set(), stop: '', tmr: 0, toast: 0, reverting: false };
+    const PL = window.PlanLock;
+    const CONF = ['confirmedBy', 'confirmedAt'];
+    const sortObj = (o) => Object.keys(o || {}).sort().map(k => k + ':' + (o[k] && typeof o[k] === 'object' ? JSON.stringify(o[k]) : String(o[k]))).join();
+    /** ลายนิ้วมือของ "แผน" — เฉพาะสิ่งที่เซลยืนยันไป */
+    const planFp = (stores) => hash((stores || []).filter(s => s && !s.inactive)
+        .map(s => [s.id, (s.days || []).join(), sortObj(Object.fromEntries((s.days || []).map(d => [d, (s.seqs || {})[d]]))), s.marketName || '', sortObj(s.runOf)].join('|')).sort().join(';'));
+    const baseFp = (path) => {
+        const b = rl.base.get(path);
+        if (!b) return null;
+        if (b.snap) { b.fp = planFp((b.snap.data() || {}).stores); b.snap = null; }
+        return b.fp;
+    };
+    const lockOf = (path) => { const m = ROUTE_RE.exec(path || ''); return (PL && PL.routeInfo && m && PL.routeInfo(m[2], m[3], m[1])) ? { ym: m[2], rt: m[3] } : null; };
+    const routeLockMsg = async (ym, rts) => {
+        if (!PL || !PL.refreshRoutes) return '';
+        await within(PL.refreshRoutes(ym), 6000);
+        const bad = [].concat(rts).filter(r => PL.routeInfo(ym, r));
+        return bad.length ? PL.routeMessage(bad) : '';
+    };
+    const tellLocked = (why) => {
+        console.warn('[routeLock]', why);
+        if (Date.now() - rl.toast < 2500) return;
+        rl.toast = Date.now();
+        setTimeout(() => { try { UI.showErrorToast(why); } catch (e) {} }, 150);              // ให้ขึ้นหลัง "บันทึกไม่สำเร็จ" ของ RPN
+    };
+    const without = (data) => { const d = Object.assign({}, data); CONF.forEach(k => delete d[k]); return d; };
+    /** ดึงสายที่ถูกปฏิเสธกลับจาก server · โครงสร้างเปลี่ยน (สายใหม่ / รอบวัน / หลายสาย) = โหลดทั้งเดือน */
+    const revert = async (ym, routes, whole) => {
+        if (rl.reverting || curYM() !== ym) return;
+        rl.reverting = true;
+        try {
+            const got = {};
+            if (!whole && routes.length <= 4) {
+                for (const r of routes) {
+                    const d = await App.planRoutesCol(ym).doc(r).get({ source: 'server' });
+                    if (!d.exists) { whole = true; break; }
+                    got[r] = d.data().stores || [];
+                }
+            } else whole = true;
+            if (curYM() !== ym) return;
+            if (whole) { await App._loadPlan(ym, true); return; }
+            Object.keys(got).forEach(r => {
+                State.db.routes[r] = got[r];
+                cal.done[r] = false;
+                if (State.localActiveRoute === r && !(typeof MultiRoute !== 'undefined' && MultiRoute.multi)) State.stores = got[r];
+            });
+            repaint();
+        } catch (e) {
+            console.warn('[routeLock] revert', e);
+            try { await App._loadPlan(ym, true); } catch (e2) {}
+        } finally { rl.reverting = false; }
+    };
+    /** ตรวจชุดที่รอบันทึก → '' = ผ่าน · ข้อความ = ถูกปฏิเสธทั้งชุดแล้ว (extra = สายที่กำลังจะเขียน/ลบด้วยคำสั่งอื่น) */
+    const gate = (dry, extra) => {
+        const bad = [];
+        sv.pend.forEach((p, path) => {
+            const L = lockOf(path);
+            if (!L || rl.allow.has(path)) return;
+            if (planFp(p.data.stores) === baseFp(path)) { if (!dry) p.data = without(p.data); }
+            else bad.push(L);
+        });
+        if (extra) bad.push(extra);
+        if (!bad.length) return '';
+        const ym = bad[0].ym, why = PL.routeMessage([...new Set(bad.map(b => b.rt))]) + ' · การแก้ครั้งล่าสุดถูกยกเลิก';
+        if (dry) return why;
+        const routes = new Set(extra ? [extra.rt] : []);
+        let whole = !!extra;
+        [...sv.pend.keys()].forEach(path => {
+            const m = ROUTE_RE.exec(path) || PLAN_RE.exec(path);
+            if (!m || m[2] !== ym) return;
+            const p = sv.pend.get(path);
+            sv.pend.delete(path); sv.last.delete(path);
+            if (m[3]) routes.add(m[3]);
+            p.waiters.forEach(w => w.rej(new Error(why)));
+        });
+        saveBadge();
+        rl.stop = ym;                                                                        // คำสั่งที่เหลือในจังหวะเดียวกัน (ลบสาย / routeList) ต้องไม่ผ่านด้วย
+        setTimeout(() => { rl.stop = ''; revert(ym, [...routes], whole); }, 0);
+        tellLocked(why);
+        return why;
+    };
+    /** หลังแก้แต่ละครั้ง: ตรวจทันที ไม่รอรอบบันทึก — ถ้าจะปฏิเสธ ถามสถานะสดก่อน (อาจเพิ่งปลดล็อกจากเครื่องอื่น) */
+    const gateSoon = (ym) => {
+        if (!PL || !PL.refreshRoutes) return;
+        if (PL.routesAge(ym) > 20000) PL.refreshRoutes(ym);
+        if (rl.tmr) return;
+        rl.tmr = setTimeout(async () => {
+            rl.tmr = 0;
+            if (!gate(true)) return;
+            if (PL.routesAge(ym) > 3000) await within(PL.refreshRoutes(ym), 900);
+            gate();
+        }, 0);
+    };
+    /** คำสั่งเขียนแบบอื่นที่ไม่ผ่านคิว → '' = ผ่าน · คืน { why } หรือ { data } */
+    const lockDirect = (path, data, n) => {
+        const pm = ROUTE_RE.exec(path) || PLAN_RE.exec(path);
+        if (!PL || !PL.routeInfo || !pm) return {};
+        if (rl.stop === pm[2]) return { why: PL.routeMessage(PL.lockedRoutes(pm[2], pm[1])) };
+        const L = lockOf(path);
+        if (!pm[3]) {
+            // ปฏิทินของศูนย์ → วันวิ่งของสายที่ยืนยันแล้ว (ที่ใช้ค่าของศูนย์) เลื่อนตาม
+            const hit = data && data.calendarConfig ? PL.lockedRoutes(pm[2], pm[1]).filter(r => !(PL.routeInfo(pm[2], r, pm[1]) || {}).ov) : [];
+            if (!hit.length) return {};
+            const why = PL.routeMessage(hit) + ' (ใช้ปฏิทินของศูนย์)';
+            tellLocked(why);
+            return { why };
+        }
+        if (!L || rl.allow.has(path)) return {};
+        if (n !== 'delete' && data) {
+            const ks = Object.keys(data);
+            if (ks.every(k => k === 'rpnCal')) return {};
+            if (ks.every(k => CONF.includes(k))) return {};                                  // ปลดล็อก
+            if (ks.every(k => k === 'stores' || k === 'rpnCal' || CONF.includes(k)) && planFp(data.stores) === baseFp(path)) return { data: without(data) };
+        }
+        return { why: gate(false, L) };
+    };
+    /** จำแผนบน server ล่าสุดของสาย + สถานะยืนยันที่ติดมากับเอกสาร */
+    const noteSnap = (path, snap) => {
+        const m = ROUTE_RE.exec(path);
+        if (!m || !snap || !snap.exists || (snap.metadata && snap.metadata.fromCache)) return;
+        rl.base.set(path, { snap });
+        if (!PL || !PL.noteRoute) return;
+        const at = snap.get('confirmedAt');
+        PL.noteRoute(m[2], m[3], { by: snap.get('confirmedBy') || '', at: at && at.toDate ? at.toDate().toISOString() : '', ov: !!snap.get('calendarOverride') }, m[1]);
+    };
+    const noteSaved = (path, data, fp) => {
+        const m = ROUTE_RE.exec(path);
+        if (!m) return;
+        if (fp !== null) rl.base.set(path, { fp });
+        if (PL && PL.noteRoute) {
+            const i = {};
+            if (data && 'confirmedBy' in data) { i.by = ''; i.at = ''; }
+            if (data && 'calendarOverride' in data) i.ov = !!(data.calendarOverride && data.calendarOverride.mode);
+            if (Object.keys(i).length) PL.noteRoute(m[2], m[3], i, m[1]);
+        }
+    };
+    const isAdmin = () => { try { return Auth.getSession().role === 'admin'; } catch (e) { return false; } };
+    bridge.unlockRoutes = async (list) => {
+        const ym = curYM();
+        if (!isAdmin()) return UI.showErrorToast('⚠️ admin เท่านั้นที่ปลดล็อกสายได้');
+        const todo = (list || []).filter(r => PL.routeInfo(ym, r));
+        if (!todo.length) return;
+        if (!confirm(`ปลดล็อก ${todo.join(', ')} (${PL.label(ym)})?\n\nการยืนยันของเซลจะถูกล้าง — แก้แผนเสร็จแล้วเซลต้องกดยืนยันใหม่`)) return;
+        try {
+            for (const r of todo) await PL.unlockRoute(ym, r);
+            try {
+                const ss = Auth.getSession() || {};
+                firebase.firestore().collection('auditLogs').doc(window.CENTER_ID || String(window.CENTER_DOC || '').replace(/_main$/, '')).collection('logs')
+                    .add({ actionKey: 'ROUTE_UNLOCK', username: ss.displayName || ss.username || 'admin', role: 'admin', ts: firebase.firestore.FieldValue.serverTimestamp(), ym, routes: todo.join(', ') }).catch(() => {});
+            } catch (e) {}
+            UI.showSaveToast(`🔓 ปลดล็อก ${todo.join(', ')} แล้ว`);
+        } catch (e) { UI.showErrorToast('❌ ปลดล็อกไม่สำเร็จ: ' + (e && e.message)); }
+        routeBanner();
+    };
+    const routeBanner = () => {
+        let el = document.getElementById('rpn-routelock');
+        const ym = curYM();
+        if (ym && PL && PL.refreshRoutes && document.visibilityState === 'visible' && PL.routesAge(ym) > 180000) PL.refreshRoutes(ym);
+        let open = [];
+        try { open = (typeof MultiRoute !== 'undefined' && MultiRoute.open && MultiRoute.open.length) ? MultiRoute.open : [State.localActiveRoute]; } catch (e) {}
+        const list = (ym && PL && PL.routeInfo && !PL.isLocked(ym)) ? open.filter(r => r && PL.routeInfo(ym, r)).slice().sort() : [];
+        if (!list.length) { if (el) el.remove(); return; }
+        const key = ym + list.join() + isAdmin();
+        if (el && el.dataset.k === key) return;
+        if (!el) {
+            el = document.createElement('div');
+            el.id = 'rpn-routelock';
+            el.style.cssText = 'position:fixed;bottom:64px;left:50%;transform:translateX(-50%);z-index:9997;background:#92400e;color:#fff;max-width:92vw;' +
+                'padding:5px 8px 5px 14px;border-radius:14px;font-size:12px;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.25);display:flex;gap:10px;align-items:center;';
+            el.innerHTML = '<span></span><button style="background:#fff;color:#92400e;border-radius:8px;padding:3px 10px;font-weight:800;white-space:nowrap;">🔓 ปลดล็อก</button>';
+            document.body.appendChild(el);
+        }
+        el.dataset.k = key;
+        el.querySelector('span').textContent = list.length === 1 ? `🔒 ${list[0]} เซลยืนยันแล้ว (${PL.routeInfo(ym, list[0]).by}) — ล็อกอยู่ แก้ไม่ได้`
+            : `🔒 ล็อก ${list.length} สายที่เซลยืนยันแล้ว: ${list.join(', ')}`;
+        const b = el.querySelector('button');
+        b.style.display = isAdmin() && list.length === 1 ? '' : 'none';                       // หลายสาย — ให้เปิดทีละสายก่อน กันปลดยกชุดโดยไม่ตั้งใจ
+        b.onclick = () => bridge.unlockRoutes(list);
+    };
+    /** งานที่ไม่ได้เขียนพร้อมกันในจังหวะเดียว — ตรวจก่อนเริ่ม */
+    const wireRouteLock = () => {
+        if (!PL || !PL.refreshRoutes) return;
+        const all = () => PL.lockedRoutes(curYM());
+        const pre = (obj, name, pick, fail) => {
+            if (!obj || typeof obj[name] !== 'function' || obj[name]._rpnLock) return;
+            const o = obj[name];
+            obj[name] = async function () {
+                const [ym, routes] = pick.apply(null, arguments);
+                await within(PL.refreshRoutes(ym), 6000);
+                const hit = routes().filter(r => PL.routeInfo(ym, r));
+                if (hit.length) { const why = PL.routeMessage(hit); if (fail) throw new Error(why); return tellLocked(why); }
+                return o.apply(this, arguments);
+            };
+            Object.assign(obj[name], o, { _rpnLock: true });
+        };
+        if (typeof App !== 'undefined') {
+            pre(App, 'deletePlan', (ym) => [ym, () => PL.lockedRoutes(ym)]);
+            pre(App, 'deleteRoute', () => [curYM(), () => [State.localActiveRoute]]);
+            pre(App, 'renameRoute', () => [curYM(), () => [State.localActiveRoute]]);
+        }
+        if (typeof SysImport !== 'undefined')
+            pre(SysImport, '_writeMonth', (ym, routes, a, b, c, opt) => [ym, () => [...((opt && opt.overwrite) ? Object.keys(routes || {}) : []), ...((opt && opt.remove) || [])]], true);
+        if (typeof CalUI !== 'undefined')
+            pre(CalUI, 'clearAllOverrides', () => { const ym = (typeof CalendarAdmin !== 'undefined' && CalendarAdmin._ym) || curYM(); return [ym, () => PL.lockedRoutes(ym).filter(r => PL.routeInfo(ym, r).ov)]; });
+        if (typeof CalendarAdmin !== 'undefined' && typeof CalUI !== 'undefined')
+            pre(CalendarAdmin, 'save', () => {
+                const ym = CalendarAdmin._ym || curYM(), t = CalUI.targets ? CalUI.targets() : [];
+                return [ym, () => t.length ? t : CalendarAdmin._targetRoute ? [CalendarAdmin._targetRoute] : PL.lockedRoutes(ym).filter(r => !PL.routeInfo(ym, r).ov)];
+            });
+        // นำเข้า Excel ทุกสาย: ไม่รู้ว่าโดนสายไหนจนอ่านไฟล์ — มีสายล็อกอยู่ = ไม่ให้เริ่ม
+        if (typeof FileManager !== 'undefined' && FileManager.bulkImport && !FileManager.bulkImport._rpnLock) {
+            const o = FileManager.bulkImport;
+            FileManager.bulkImport = function (ev) {
+                if (all().length) { try { ev.target.value = ''; } catch (e) {} return tellLocked(PL.routeMessage(all())); }
+                return o.apply(this, arguments);
+            };
+            Object.assign(FileManager.bulkImport, o, { _rpnLock: true });
+        }
+        if (typeof MultiRoute !== 'undefined' && MultiRoute.panel && !MultiRoute.panel._rpnLock) {
+            const o = MultiRoute.panel;
+            MultiRoute.panel = function () {
+                const r = o.apply(this, arguments);
+                try {
+                    document.querySelectorAll('#multi-route-panel button[onclick*="pickRoute("]').forEach(b => {
+                        const c = b.parentElement.lastElementChild, i = PL.routeInfo(curYM(), b.textContent.trim());
+                        if (i && c && !c.textContent.startsWith('🔒')) { c.textContent = '🔒 ' + c.textContent; c.title = 'เซลยืนยันรับสายวิ่งแล้ว (' + i.by + ') — ล็อกอยู่'; }
+                    });
+                } catch (e) {}
+                return r;
+            };
+            Object.assign(MultiRoute.panel, o, { _rpnLock: true });
+        }
+    };
+
     const flushOne = (path) => {
         const p = sv.pend.get(path);
         if (!p) return;
         sv.pend.delete(path);
+        rl.allow.delete(path);
         let pr;
         const k = keyOf(path, p.data);
         if (k !== null && sv.last.get(path) === k) pr = Promise.resolve();          // ไม่มีอะไรเปลี่ยน (นอกจากติ๊กเลือก) — ไม่ส่ง
         else {
             try { pr = Promise.resolve(innerSet.call(p.ref, p.data, p.opts)); } catch (e) { pr = Promise.reject(e); }
             const k2 = keyOf(path, p.data);                                          // หลัง fillMarket/stripUndef แก้ร้านในที่
-            pr = pr.then(r => { if (k2 !== null) sv.last.set(path, k2); return r; }, e => { sv.last.delete(path); throw e; });
+            const fp2 = ROUTE_RE.test(path) ? planFp(p.data.stores) : null;
+            pr = pr.then(r => { if (k2 !== null) sv.last.set(path, k2); noteSaved(path, p.data, fp2); return r; }, e => { sv.last.delete(path); throw e; });
             const f = pr.catch(() => {}).then(() => { if (sv.fly.get(path) === f) sv.fly.delete(path); saveBadge(); });
             sv.fly.set(path, f);
         }
@@ -1176,6 +1425,7 @@
     };
     const flushSaves = () => {
         clearTimeout(sv.tmr); sv.tmr = 0; sv.first = 0;
+        if (sv.pend.size) gate();                                                     // §14 สายที่เซลยืนยันแล้ว
         if (!sv.pend.size) return Promise.all([...sv.fly.values()]);
         [...sv.pend.keys()].forEach(flushOne);                                        // ลำดับเดิม: เอกสารสายก่อน แล้วเอกสารแผน
         saveBadge();
@@ -1188,12 +1438,22 @@
         innerSet = DocProto.set;
         DocProto.set = function (data, opts) {
             const path = this.path || '';
+            const m14 = ROUTE_RE.exec(path) || PLAN_RE.exec(path);
             if (!deferrable(path, data, opts)) {
+                const L = lockDirect(path, data, 'set');
+                if (L.why) return Promise.reject(new Error(L.why));
                 flushSaves(); sv.last.delete(path);
-                return innerSet.apply(this, arguments);
+                if (rl.stop && m14 && rl.stop === m14[2]) return Promise.reject(new Error(PL.routeMessage(PL.lockedRoutes(m14[2], m14[1]))));
+                rl.allow.delete(path);
+                const d = L.data || data, fp = m14 && m14[3] && Array.isArray(d.stores) ? planFp(d.stores) : null;
+                const pr = innerSet.call(this, d, opts);
+                if (m14 && m14[3]) Promise.resolve(pr).then(() => noteSaved(path, d, fp), () => {});
+                return pr;
             }
+            if (rl.stop && rl.stop === m14[2]) return Promise.reject(new Error(PL.routeMessage(PL.lockedRoutes(m14[2], m14[1]))));
             mark();
             const ref = this;
+            gateSoon(m14[2]);
             return new Promise((res, rej) => {
                 const prev = sv.pend.get(path);
                 if (prev) { prev.data = Object.assign({}, prev.data, data); prev.ref = ref; prev.waiters.push({ res, rej }); }
@@ -1208,14 +1468,25 @@
         ['update', 'delete'].forEach(n => {
             const o = DocProto[n];
             if (typeof o !== 'function') return;
-            DocProto[n] = function () { flushSaves(); sv.last.delete(this.path || ''); return o.apply(this, arguments); };
+            DocProto[n] = function (data) {
+                const path = this.path || '', m = ROUTE_RE.exec(path);
+                const L = lockDirect(path, data, n);
+                if (L.why) return Promise.reject(new Error(L.why));
+                flushSaves(); sv.last.delete(path);
+                if (rl.stop && m && rl.stop === m[2]) return Promise.reject(new Error(PL.routeMessage(PL.lockedRoutes(m[2], m[1]))));
+                const pr = (n === 'update' && L.data) ? o.call(this, L.data) : o.apply(this, arguments);
+                if (m && n === 'delete') { rl.base.delete(path); if (PL && PL.noteRoute) Promise.resolve(pr).then(() => PL.noteRoute(m[2], m[3], { by: '', at: '' }, m[1]), () => {}); }
+                return pr;
+            };
         });
         const og = DocProto.get;
         DocProto.get = function () {
             const path = this.path || '', args = arguments, self = this;
             flushSaves();
             const f = sv.fly.get(path);
-            return f ? within(f, 8000).then(() => og.apply(self, args)) : og.apply(self, args);   // อ่านเอกสารที่เพิ่งส่ง — รอให้ server รับก่อน
+            const p = f ? within(f, 8000).then(() => og.apply(self, args)) : og.apply(self, args);
+            if (!ROUTE_RE.test(path)) return p;
+            return Promise.resolve(p).then(snap => { if (!sv.pend.has(path) && !sv.fly.has(path)) noteSnap(path, snap); return snap; });   // อ่านเอกสารที่เพิ่งส่ง — รอให้ server รับก่อน
         };
         const Q = fs.Query && fs.Query.prototype;
         if (Q && Q.get) {
@@ -1832,6 +2103,8 @@
         setTimeout(() => tryGuard(0), 1500);
         setInterval(reconcile, 4000);
         setInterval(lockBanner, 1000);
+        setInterval(() => { try { routeBanner(); } catch (e) {} }, 1000);
+        [500, 3500, 8000, 15000].forEach(t => setTimeout(() => { try { wireRouteLock(); } catch (e) { console.warn('[routeLock]', e); } }, t));
         [0, 1500, 3500, 8000].forEach(t => setTimeout(() => { try { wireLoad(); wireLoadUi(); } catch (e) { console.warn('[loadGuard]', e); } }, t));
         setInterval(() => { try { loadBanner(); retryLoad(); } catch (e) {} }, 2000);
         const tryMaster = (k) => { if (!wireMaster() && k < 60) setTimeout(() => tryMaster(k + 1), 500); };
