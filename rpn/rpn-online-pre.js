@@ -7,6 +7,7 @@
  *       ในแท็บของหน้า admin (iframe) ให้เปลี่ยนทั้งหน้าต่าง ไม่ใช่แค่ใน iframe
  *    2) app-config.js ของ RPN V0 ถอยไปใช้ศูนย์ล่าสุดใน localStorage หรือ "LOCAL" ถ้าไม่มี ?center=
  *       — ออนไลน์ห้ามเดา (จะเขียนข้อมูลลง LOCAL_main ใน Firestore จริง) → ไม่มี ?center= ให้ไปเลือกศูนย์ก่อน
+ *    3) ปิดแคชร่วม (persistence) ของ Firestore เฉพาะหน้านี้ — ให้ต่อ server เอง ไม่ฝากโหลดผ่านหน้า admin
  * ========================================================================== */
 (function () {
     'use strict';
@@ -35,6 +36,13 @@
         Auth.clearSession();
         goTop('login.html');
     };
+
+    // ✅ FIX (2026-12-17): โหลดแผนช้ามาก / บางสายหมดเวลา (402 ม.ค. V01–V03 โชว์ 0)
+    // app-config.js เปิด persistence แบบ synchronizeTabs → ทุกหน้าของเว็บเดียวกันใช้การเชื่อมต่อของ "หน้าหลัก" ร่วมกันหน้าเดียว
+    // หน้าวางแผน (iframe) จึงไม่ต่อ server เองเลย ต้องต่อคิวหลัง Dashboard + แผนที่หน้า admin กำลังโหลด (วัดได้ iframe 0 คำขอ / admin 385)
+    // → หน้านี้ใช้แคชในหน่วยความจำอย่างเดียว ได้การเชื่อมต่อของตัวเอง และไม่เจอข้อมูลเก่าจาก IndexedDB
+    // แลกกับ: ออฟไลน์แล้วปิดหน้า งานที่ยังส่งไม่ถึง server จะหาย → rpn-online.js §11 เตือนก่อนปิดถ้ายังส่งไม่เสร็จ
+    try { firebase.firestore.Firestore.prototype.enablePersistence = () => Promise.resolve(); } catch (e) { console.warn("[rpn-online-pre] persistence", e); }
 
     // ศูนย์: supervisor ใช้ศูนย์ของบัญชีเสมอ (ตรงกับ guard ใน RoutePlanner.html) — คนอื่นต้องมี ?center=
     const s = Auth.getSession();
