@@ -118,6 +118,8 @@ Loaded right after the Firebase SDK in `index.html` and `rpn/RoutePlanner.html` 
 
 RPN shows a red "ดูได้อย่างเดียว" banner on locked months; `rpn-online.js` skips rpnCal reconcile and the admin can't approve reorder requests for them. Client-side only (like the app's auth) and there's a short window after page load before the center doc arrives.
 
+**Per-route lock on confirmation (2026-12-17):** a route whose rep pressed "ยืนยันรับสายวิ่ง" (`confirmedBy` on the route doc) is locked for planning in RPN. No extra flag: unlock = delete `confirmedBy/At` (admin only; "เช็คการยืนยัน" modal or the brown bar in RPN, audit `ROUTE_UNLOCK`), so the rep must confirm again. `plan-lock.js` only holds the *status* (`PlanLock.refreshRoutes/routeInfo/lockedRoutes/unlockRoute`, read by REST with a field mask because the web SDK would download every store); enforcement is `rpn-online.js` §14, which rejects the **whole pending save batch** if any locked route's plan (days/seqs/market/inactive/runOf) changed, then reloads those routes — never reject one document of a cross-route move, or the store is lost. Writes that don't change the plan (CY, salesCode, Cust Master info, rpnCal) still pass and keep the confirmation. Center calendar changes are blocked while a confirmed route uses the center calendar. Allowed on purpose: admin approval of the rep's own move/reorder requests (clears the confirmation). `sales.html` is not gated (a rep/Sup dragging the visit order still clears the confirmation). Client-side only.
+
 ### Store Object fields
 ```js
 {
