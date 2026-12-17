@@ -226,7 +226,7 @@
         App._loadPlan._rpnWrapped = true;
     };
     wrapLoad();
-    const failed = (rt) => !!(State.db._failedRoutes && State.db._failedRoutes[rt]);
+    const failed = (rt) => !!((State.db._failedRoutes && State.db._failedRoutes[rt]) || (bridge.notLoaded && bridge.notLoaded().includes(rt)));   // §12
 
     const fs = firebase.firestore;
     const DocProto = fs.DocumentReference && fs.DocumentReference.prototype;
@@ -1274,6 +1274,196 @@
         return true;
     };
 
+    // ── 12) กัน "สายที่โหลดไม่สำเร็จ" ถูกมองว่าว่าง 0 ร้านแล้วบันทึกทับของจริง (2026-12-17, 402 ม.ค. V01–V03 โชว์ 0) ──
+    // RPN หลายจุดเปลี่ยน "อ่านไม่สำเร็จ" เป็น [] (admin-data.js _loadAllRoutes สายแรก · multi-route.js apply/_loadAll)
+    // และแผงเลือกสายโชว์ 0 ทั้งที่ยังไม่มีข้อมูล → ย้ายร้านเข้าสายนั้นแล้วบันทึก = ร้านทั้งสายบน server ถูกทับ
+    // ① จำผลการอ่านเอกสารสายจริงทุกครั้ง (pending / failed / ok) ของเดือนที่กำลังโหลด
+    // ② ห้ามบันทึกร้านของสายที่ยังไม่เคยอ่านสำเร็จ · ถ้ามีคนย้ายร้านเข้าสายแบบนั้นไปแล้ว ห้ามบันทึกทุกสาย (กันร้านหายจากสายต้นทาง)
+    // ③ ลองโหลดใหม่เอง + แถบแดงบอก · แผงเลือกสายขึ้น "โหลดไม่ได้" แทน 0 · Sync / ส่งออก DMS รอจนโหลดครบ
+    const ld = { ym: '', st: {}, at: {}, busy: false, next: 0, wait: 5000, reloading: false };
+    const notOk = () => Object.keys(ld.st).filter(r => ld.st[r] !== 'ok');
+    const failedList = () => notOk().filter(r => ld.st[r] === 'failed' && Date.now() - (ld.at[r] || 0) > 4000);
+    const memOf = (r) => ((State.db && State.db.routes) || {})[r];
+    const repaint = () => {
+        try { Runs._memoClear && Runs._memoClear(); Runs.bump && Runs.bump(); } catch (e) {}
+        try { if (typeof MultiRoute !== 'undefined' && MultiRoute.rebuild) MultiRoute.rebuild(); } catch (e) {}
+        try { UI.render(); } catch (e) {}
+        try { if (typeof MultiRoute !== 'undefined' && MultiRoute.panel) MultiRoute.panel(); } catch (e) {}
+    };
+    const markLoaded = (ym, rt, snap) => {
+        ld.st[rt] = 'ok'; delete ld.at[rt];
+        // ผู้เรียกเดิมอาจเลิกรอไปแล้ว (timeout) หรือใส่ [] ไว้ตอนพลาด → เติมร้านจริงให้ถ้าหน่วยความจำยังว่าง
+        setTimeout(() => {
+            if (ld.ym !== ym || ld.st[rt] !== 'ok') return;
+            if (State.db._failedRoutes) delete State.db._failedRoutes[rt];
+            const stores = (snap.data() || {}).stores || [], mem = memOf(rt);
+            if (Array.isArray(mem) && (mem.length || !stores.length)) return;
+            State.db.routes[rt] = stores;
+            if (State.localActiveRoute === rt && !(typeof MultiRoute !== 'undefined' && MultiRoute.multi)) State.stores = stores;
+            cal.done[rt] = false;
+            repaint();
+        }, 0);
+    };
+    if (DocProto && typeof DocProto.get === 'function' && !DocProto.get._rpnLoad) {
+        const og = DocProto.get;
+        DocProto.get = function () {
+            const p = og.apply(this, arguments);
+            const m = ROUTE_RE.exec(this.path || '');
+            if (!m || m[1] !== window.CENTER_DOC || m[2] !== ld.ym || !ld.st[m[3]] || ld.st[m[3]] === 'ok') return p;
+            const st = ld.st, fail = () => { if (ld.st === st && st[m[3]] !== 'ok') { if (st[m[3]] !== 'failed') ld.at[m[3]] = Date.now(); st[m[3]] = 'failed'; } };
+            return Promise.resolve(p).then(snap => {
+                if (ld.st !== st || st[m[3]] === 'ok') return snap;
+                if (!snap.exists && snap.metadata && snap.metadata.fromCache) fail();        // ออฟไลน์ + ไม่มีในแคช ≠ ไม่มีร้าน
+                else markLoaded(m[2], m[3], snap);
+                return snap;
+            }, e => { fail(); throw e; });
+        };
+        DocProto.get._rpnLoad = true;
+    }
+    /** คืนเหตุผลที่ห้ามบันทึก ('' = ผ่าน) */
+    const loadGuard = (path, data) => {
+        const m = ROUTE_RE.exec(path || '');
+        if (!m || m[1] !== window.CENTER_DOC || m[2] !== ld.ym || !data || !Array.isArray(data.stores)) return '';
+        const bad = notOk();
+        if (!bad.length) return '';
+        const mem = memOf(m[3]);
+        // เขียนชุดที่ไม่ใช่ของในหน่วยความจำ (นำเข้าจากไฟล์ระบบทั้งเดือน) — ไม่เกี่ยวกับการโหลด ปล่อยผ่าน
+        if (data.stores !== mem && sigOf(data.stores) !== sigOf(mem)) return '';
+        const dirty = bad.filter(r => Array.isArray(memOf(r)) && memOf(r).length);
+        if (dirty.length) {
+            if (!ld.reloading) {
+                ld.reloading = true;
+                setTimeout(() => Promise.resolve(App._loadPlan(m[2], true)).catch(() => {}).then(() => { ld.reloading = false; }), 50);
+            }
+            return `สาย ${dirty.join(', ')} ยังโหลดไม่สำเร็จ แต่มีการย้ายร้านเข้าไป — ไม่บันทึก และโหลดแผนจาก server ใหม่ (การแก้ครั้งล่าสุดต้องทำใหม่)`;
+        }
+        if (!bad.includes(m[3])) return '';
+        ld.next = 0;
+        return `สาย ${m[3]} ยังโหลดไม่สำเร็จ — ไม่บันทึก กันร้านบน server ถูกทับ รอโหลดครบแล้วแก้อีกครั้ง`;
+    };
+    let loadToast = 0;
+    const tellBlocked = (why) => {
+        console.error('[loadGuard]', why);
+        if (Date.now() - loadToast < 3000) return;
+        loadToast = Date.now();
+        setTimeout(() => { try { UI.showErrorToast('⛔ ' + why); } catch (e) {} }, 150);      // ให้ขึ้นหลัง "บันทึกไม่สำเร็จ" ของ RPN
+    };
+    if (DocProto) ['set', 'update'].forEach(n => {
+        const o = DocProto[n];
+        if (typeof o !== 'function') return;
+        DocProto[n] = function (data, opts) {
+            const path = this.path || '', why = loadGuard(path, data);
+            if (why) { tellBlocked(why); return Promise.reject(new Error(why)); }
+            // บันทึกระหว่างโหลดยังไม่ครบ: RPN สร้าง routeList จากสายที่อยู่ในหน่วยความจำ → เติมสายที่ยังไม่มา ไม่งั้นหลุดจากแผน
+            const pm = PLAN_RE.exec(path);
+            if (pm && pm[1] === window.CENTER_DOC && pm[2] === ld.ym && data && Array.isArray(data.routeList)) {
+                const miss = notOk().filter(r => !(r in ((State.db && State.db.routes) || {})) && !data.routeList.includes(r));
+                if (miss.length) {
+                    data = Object.assign({}, data, { routeList: data.routeList.concat(miss).sort((a, b) => a.localeCompare(b, 'th', { numeric: true })) });
+                    return opts === undefined ? o.call(this, data) : o.call(this, data, opts);
+                }
+            }
+            return o.apply(this, arguments);
+        };
+        Object.assign(DocProto[n], o);
+    });
+    const BatchP = fs.WriteBatch && fs.WriteBatch.prototype;
+    if (BatchP) ['set', 'update'].forEach(n => {
+        const o = BatchP[n];
+        if (typeof o !== 'function') return;
+        BatchP[n] = function (ref, data) {
+            const why = loadGuard(ref && ref.path, data);
+            if (why) { tellBlocked(why); throw new Error(why); }
+            return o.apply(this, arguments);
+        };
+    });
+    const retryLoad = async (manual) => {
+        if (ld.busy || !ld.ym || cal.loading) return;
+        const list = manual ? notOk() : failedList();
+        if (!list.length) { ld.wait = 5000; return; }
+        if (!manual && Date.now() < ld.next) return;
+        ld.busy = true;
+        const ym = ld.ym;
+        try {
+            for (const r of list) {
+                if (ld.ym !== ym) break;
+                try { await Promise.race([App.planRoutesCol(ym).doc(r).get(), sleep(20000)]); } catch (e) {}
+            }
+        } finally {
+            ld.busy = false;
+            ld.next = Date.now() + ld.wait;
+            ld.wait = Math.min(60000, ld.wait * 2);
+            loadBanner();
+        }
+    };
+    bridge.retryLoad = () => retryLoad(true);
+    bridge.notLoaded = notOk;
+    const loadBanner = () => {
+        const list = failedList();
+        let el = document.getElementById('rpn-load-banner');
+        if (!list.length) { if (el) el.remove(); return; }
+        const text = `⛔ โหลดไม่สำเร็จ ${list.length} สาย: ${list.join(', ')} — ร้านไม่ได้หาย แค่ยังโหลดไม่ได้ · สายเหล่านี้ยังบันทึกไม่ได้ ระบบกำลังลองใหม่ให้`;
+        if (!el) {
+            el = document.createElement('div');
+            el.id = 'rpn-load-banner';
+            el.style.cssText = 'position:fixed;top:44px;left:50%;transform:translateX(-50%);z-index:9998;background:#991b1b;color:#fff;max-width:92vw;' +
+                'padding:8px 14px;border-radius:14px;font-size:12px;font-weight:700;line-height:1.5;box-shadow:0 4px 14px rgba(0,0,0,.25);display:flex;gap:10px;align-items:center;';
+            el.innerHTML = '<span></span><button style="background:#fff;color:#991b1b;border-radius:8px;padding:4px 10px;font-weight:800;white-space:nowrap;">🔄 โหลดใหม่</button>';
+            el.querySelector('button').onclick = () => { ld.wait = 5000; retryLoad(true); };
+            document.body.appendChild(el);
+        }
+        const sp = el.querySelector('span');
+        if (sp.textContent !== text) sp.textContent = text;
+    };
+    const wireLoad = () => {
+        if (typeof App === 'undefined' || typeof App._loadAllRoutes !== 'function') return false;
+        if (App._loadAllRoutes._rpnLoad) return true;
+        const o = App._loadAllRoutes;
+        App._loadAllRoutes = function (ym, routeList) {
+            ld.ym = ym; ld.st = {}; ld.at = {}; ld.wait = 5000; ld.next = 0;
+            (routeList || []).forEach(r => { ld.st[r] = 'pending'; });
+            State.db._failedRoutes = {};                                                  // RPN ไม่ล้างตอนสลับเดือน — ป้ายพลาดของเดือนก่อนค้าง
+            return o.apply(this, arguments);
+        };
+        App._loadAllRoutes._rpnLoad = true;
+        return true;
+    };
+    wireLoad();
+    const wireLoadUi = () => {
+        if (typeof MultiRoute !== 'undefined' && MultiRoute.panel && !MultiRoute.panel._rpnLoad) {
+            const o = MultiRoute.panel;
+            MultiRoute.panel = function () {
+                const r = o.apply(this, arguments);
+                try {
+                    const bad = ld.ym ? notOk() : [];
+                    if (bad.length) document.querySelectorAll('#multi-route-panel button[onclick*="pickRoute("]').forEach(b => {
+                        const rt = b.textContent.trim(), c = b.parentElement.lastElementChild;
+                        if (!bad.includes(rt) || !c) return;
+                        const f = ld.st[rt] === 'failed';
+                        c.textContent = f ? 'โหลดไม่ได้' : 'กำลังโหลด';
+                        if (f) c.style.cssText = 'color:#dc2626;font-weight:800;font-size:10px;white-space:nowrap;';
+                    });
+                } catch (e) {}
+                return r;
+            };
+            MultiRoute.panel._rpnLoad = true;
+        }
+        // แถบของเราลองใหม่เอง + มีปุ่ม — ไม่ต้องขึ้นกล่องของ RPN ซ้อน
+        if (typeof UI !== 'undefined' && UI._showRetryFailedToast) UI._showRetryFailedToast = () => {};
+        const needAll = (obj, name, what) => {
+            if (!obj || typeof obj[name] !== 'function' || obj[name]._rpnLoad) return;
+            const o = obj[name];
+            obj[name] = function () {
+                const bad = ld.ym ? notOk() : [];
+                if (bad.length) { ld.next = 0; retryLoad(); UI.showErrorToast(`⏳ ยังโหลดไม่ครบ (${bad.join(', ')}) — ${what}ไม่ได้จนกว่าจะโหลดครบ`); return; }
+                return o.apply(this, arguments);
+            };
+            Object.assign(obj[name], o, { _rpnLoad: true });
+        };
+        if (typeof DmsExport !== 'undefined') { needAll(DmsExport, 'open', 'ส่งออก DMS '); needAll(DmsExport, 'run', 'ส่งออก DMS '); }
+        if (window.Month) ['openSync', 'pick', 'applySync'].forEach(n => needAll(Month, n, 'Sync '));
+    };
+
     document.addEventListener('DOMContentLoaded', () => {
         // §11 ครอบชั้นนอกสุด — multi-day.js / seq-tools.js / multi-route.js ครอบหลัง DOMContentLoaded + 2.5 วิ
         // · ตรวจซ้ำเป็นระยะ ถ้ามีโมดูลครอบทับทีหลังก็ครอบชั้นนอกอีกรอบ (ซ้อนกันได้ ชั้นนอกสุดคุม)
@@ -1293,6 +1483,8 @@
         setTimeout(() => tryGuard(0), 1500);
         setInterval(reconcile, 4000);
         setInterval(lockBanner, 1000);
+        [0, 1500, 3500, 8000].forEach(t => setTimeout(() => { try { wireLoad(); wireLoadUi(); } catch (e) { console.warn('[loadGuard]', e); } }, t));
+        setInterval(() => { try { loadBanner(); retryLoad(); } catch (e) {} }, 2000);
         const tryNaming = (k) => { if (!wireNaming() && k < 40) setTimeout(() => tryNaming(k + 1), 500); };
         setTimeout(() => tryNaming(0), 1500);
     });
